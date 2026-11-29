@@ -15,7 +15,7 @@ class DockerSbxSettings(BaseSettings):
     )
 
     default_image: str = Field(
-        default="ghcr.io/czpython/drukbox/sbx-sandbox:latest",
+        default="ghcr.io/getdruks/drukbox/sbx-sandbox:latest",
         description="Template image that contains sshd. Build images/sbx/ to change it.",
     )
     ssh_username: str = Field(
