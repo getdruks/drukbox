@@ -7,13 +7,13 @@ behind these defaults, read [Security](security.md).
 ## Image and processes
 
 One image serves everything — API, maintenance commands, migrations.
-It's published to `ghcr.io/czpython/drukbox` on every release; build
-`docker build -t ghcr.io/czpython/drukbox .` only to run a local change. The
-secrets proxy image, `ghcr.io/czpython/drukbox/proxy`, is published beside it
+It's published to `ghcr.io/getdruks/drukbox` on every release; build
+`docker build -t ghcr.io/getdruks/drukbox .` only to run a local change. The
+secrets proxy image, `ghcr.io/getdruks/drukbox/proxy`, is published beside it
 with the same tags.
 
 ```bash
-IMAGE=ghcr.io/czpython/drukbox:latest
+IMAGE=ghcr.io/getdruks/drukbox:latest
 
 # API (port 8780; /healthz for liveness probes)
 docker run --rm --name drukbox -p 8780:8780 --env-file drukbox.env "$IMAGE"
@@ -66,7 +66,7 @@ migrations, and the cron jobs.
 ```yaml
 services:
   api:
-    image: ghcr.io/czpython/drukbox:latest
+    image: ghcr.io/getdruks/drukbox:latest
     env_file: drukbox.env
     secrets: [DATABASE_URL, SERVICE_TOKENS, SECRETS_KEY, EXE_API_TOKEN]
 
@@ -125,7 +125,7 @@ docker run --rm --network host \
   --group-add "$(stat -c '%g' /var/run/docker.sock 2>/dev/null || echo 0)" \
   --mount type=bind,src=/var/run/docker.sock,dst=/var/run/docker.sock \
   --env-file drukbox.env \
-  ghcr.io/czpython/drukbox:latest
+  ghcr.io/getdruks/drukbox:latest
 ```
 
 On macOS, use `--group-add 0` instead: Docker Desktop mounts the socket into
@@ -139,7 +139,7 @@ from that host. Do not combine this mode with the generic
 unreachable, enable host networking in Docker Desktop's settings.
 
 The sandbox image (`DOCKER_DEFAULT_IMAGE`, default
-`ghcr.io/czpython/drukbox/sandbox:latest`) is pulled on first provision.
+`ghcr.io/getdruks/drukbox/sandbox:latest`) is pulled on first provision.
 To customize it, build [images/local/](../images/local/) and point
 `DOCKER_DEFAULT_IMAGE` at your tag.
 
@@ -216,7 +216,7 @@ docker run --rm --network host \
   --env DOCKER_SANDBOXES_API=unix://$HOME/.local/state/sandboxes/sandboxes/sandboxd/sandboxd.sock \
   --env DOCKER_SBX_WORKSPACE_ROOT=$HOME/.drukbox/sbx-workspaces \
   --env-file drukbox.env \
-  ghcr.io/czpython/drukbox:latest
+  ghcr.io/getdruks/drukbox:latest
 ```
 
 The container has no home directory for the daemon owner. Thus the
@@ -248,7 +248,7 @@ for each host is the auth boundary. Sandboxes have no `SERVICE_LABEL`
 tag, because `sbx create` has no label option.
 
 The template image (`DOCKER_SBX_DEFAULT_IMAGE`, default
-`ghcr.io/czpython/drukbox/sbx-sandbox:latest`) must start sshd without
+`ghcr.io/getdruks/drukbox/sbx-sandbox:latest`) must start sshd without
 environment variables. `sbx create` sends none. drukbox injects the key
 for each host through the exec channel after the start. Build
 [images/sbx/](../images/sbx/) to change the template. The
@@ -420,7 +420,7 @@ A sandbox never holds a real third-party credential. It holds a placeholder,
 and it sends its HTTPS through the secrets proxy. The proxy swaps the
 placeholder for the real credential on the way out. Two pieces run this:
 
-- **The proxy** is `ghcr.io/czpython/drukbox/proxy`: the official
+- **The proxy** is `ghcr.io/getdruks/drukbox/proxy`: the official
   `mitmproxy/mitmproxy` image with the addon `deploy/proxy/swap.py` built in.
   It listens on 8880 at `SECRETS_PROXY_BIND_HOST`, `0.0.0.0` by default, and
   reads the exchange address from `SECRETS_EXCHANGE_URL`. A deployment on the
@@ -447,7 +447,7 @@ and proxy ports are published:
 ```yaml
 services:
   api:
-    image: ghcr.io/czpython/drukbox:latest
+    image: ghcr.io/getdruks/drukbox:latest
     env_file: drukbox.env
     environment:
       SECRETS_PROXY_URL: http://proxy.example:8880
@@ -459,7 +459,7 @@ services:
       - secrets-proxy-ca:/secrets-proxy-ca:ro
 
   exchange:
-    image: ghcr.io/czpython/drukbox:latest
+    image: ghcr.io/getdruks/drukbox:latest
     command: [".venv/bin/python", "-m", "secrets_exchange"]
     network_mode: "service:api"
     env_file: drukbox.env
@@ -467,7 +467,7 @@ services:
       SECRETS_EXCHANGE_BIND_HOST: 127.0.0.1
 
   proxy:
-    image: ghcr.io/czpython/drukbox/proxy:latest
+    image: ghcr.io/getdruks/drukbox/proxy:latest
     network_mode: "service:api"
     environment:
       SECRETS_EXCHANGE_URL: http://127.0.0.1:8781
@@ -713,7 +713,7 @@ Docker provider:
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `DOCKER_DEFAULT_IMAGE` | `ghcr.io/czpython/drukbox/sandbox:latest` | Sandbox image with sshd, git, and gh; auto-pulled. Build `images/local/Dockerfile` to customize. |
+| `DOCKER_DEFAULT_IMAGE` | `ghcr.io/getdruks/drukbox/sandbox:latest` | Sandbox image with sshd, git, and gh; auto-pulled. Build `images/local/Dockerfile` to customize. |
 | `DOCKER_SSH_HOST` | `127.0.0.1` | Daemon host address where Docker publishes sshd and callers dial it. |
 | `DOCKER_SSH_USERNAME` | `root` | In-container user callers SSH as. The entrypoint seeds its `authorized_keys`; a derived image adds the user. |
 | `DOCKER_BOOTSTRAP_SSH_TIMEOUT_SECONDS` | `30.0` | ssh-keyscan retry budget for a fresh container. |
@@ -729,7 +729,7 @@ Docker Sandboxes provider:
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `DOCKER_SBX_DEFAULT_IMAGE` | `ghcr.io/czpython/drukbox/sbx-sandbox:latest` | Template image that contains sshd and starts without environment variables. Build `images/sbx/Dockerfile` to change it. |
+| `DOCKER_SBX_DEFAULT_IMAGE` | `ghcr.io/getdruks/drukbox/sbx-sandbox:latest` | Template image that contains sshd and starts without environment variables. Build `images/sbx/Dockerfile` to change it. |
 | `DOCKER_SBX_SSH_USERNAME` | `root` | User in the sandbox for caller SSH access. |
 | `DOCKER_SBX_BOOTSTRAP_SSH_TIMEOUT_SECONDS` | `30.0` | Time limit for the ssh-keyscan tries on a new sandbox. |
 | `DOCKER_SBX_CPUS` | `2` | Number of CPUs for a sandbox when the caller omits `cpu`. |
