@@ -78,9 +78,9 @@ e2b = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/czpython/drukbox"
-Repository = "https://github.com/czpython/drukbox"
-Issues = "https://github.com/czpython/drukbox/issues"
+Homepage = "https://github.com/getdruks/drukbox"
+Repository = "https://github.com/getdruks/drukbox"
+Issues = "https://github.com/getdruks/drukbox/issues"
 
 [dependency-groups]
 dev = [
