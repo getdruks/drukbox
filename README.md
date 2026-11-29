@@ -25,7 +25,7 @@ No provider account needed: run Drukbox from source on the host, so the
 local containers:
 
 ```bash
-git clone https://github.com/czpython/drukbox.git
+git clone https://github.com/getdruks/drukbox.git
 cd drukbox && uv sync
 export SECRETS_KEY="$(uv run python -c 'import base64, os; print(base64.b64encode(os.urandom(32)).decode())')"
 make dev
