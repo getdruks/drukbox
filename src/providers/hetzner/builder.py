@@ -1,11 +1,12 @@
 import asyncio
+import shlex
 import time
 
 import asyncssh
 
 from providers.capabilities import RecordStep
 from providers.exceptions import ProviderTransportError
-from providers.setup_script import run_setup_script
+from providers.setup_script import TAILSCALE_INSTALL, run_setup_script
 
 CONNECT_POLL_SECONDS = 3.0
 
@@ -17,9 +18,10 @@ async def set_up_builder(
     setup_script: str,
     record_step: RecordStep,
     connect_timeout_seconds: float,
+    tailnet: bool,
 ) -> None:
-    """Run ``setup_script`` as root on a template builder and leave its disk ready
-    for a snapshot."""
+    """Run ``setup_script`` as root on a template builder, after Tailscale for a
+    ``tailnet`` template, and leave its disk ready for a snapshot."""
     deadline = time.monotonic() + connect_timeout_seconds
     # sshd and the key cloud-init installs come up a little after the server runs.
     while True:
@@ -50,6 +52,15 @@ async def set_up_builder(
             await connection.run("cloud-init status --wait", check=False)
             # Every host booted from the snapshot would otherwise accept the builder's key.
             await connection.run("rm -f /root/.ssh/authorized_keys", check=True)
+            if tailnet:
+                await record_step("installing Tailscale")
+                # A started tailscaled made a machine key, which every host from the
+                # snapshot would otherwise share.
+                await connection.run(
+                    f"sh -c {shlex.quote(TAILSCALE_INSTALL)}"
+                    " && systemctl stop tailscaled && rm -rf /var/lib/tailscale",
+                    check=True,
+                )
             await run_setup_script(
                 connection, setup_script=setup_script, record_step=record_step, sudo=False
             )

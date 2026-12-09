@@ -1,6 +1,7 @@
 import asyncio
 import contextlib
 import json
+import shlex
 from collections.abc import AsyncIterator
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -15,6 +16,7 @@ from providers.boat.api import BoatAPI
 from providers.boat.provider import BoatProvider
 from providers.boat.settings import BoatSettings
 from providers.registry import get_provider_names
+from providers.setup_script import TAILSCALE_INSTALL
 from providers.ssh_keys import generate_ed25519_keypair
 
 BASE = "https://boat.dev/api/v1"
@@ -72,12 +74,31 @@ async def test_provision_uses_isolated_account_environment_and_direct_ssh(provid
     }
     assert create.headers["Authorization"] == "Bearer test-token"
     assert create.headers["Idempotency-Key"]
-    command = json.loads(sandbox["command"].calls.last.request.content)["command"]
-    assert "sudo -n bash -e" in command
-    assert "APP_MODE=test" in command
-    assert "/etc/environment" in command
+    assert sandbox["command"].call_count == 1
+    command = json.loads(sandbox["command"].calls.last.request.content)
+    assert command["timeoutSeconds"] == 120
+    assert "sudo -n bash -e" in command["command"]
+    assert "APP_MODE=test" in command["command"]
+    assert "/etc/environment" in command["command"]
+    assert "tailscale" not in command["command"]
     assert "PRIVATE KEY" not in sandbox["ssh"].calls.last.request.content.decode()
     assert not sandbox["delete"].called
+
+
+@pytest.mark.respx(assert_all_called=False)
+async def test_tailnet_bootstrap_has_time_to_install_tailscale(provider, sandbox):
+    provider.tailnet = True
+    await provider.create_vm(
+        name="host-1",
+        image="default",
+        env={"TAILSCALE_AUTHKEY": "tskey-test"},
+        setup_script="#!/usr/bin/env bash\ntailscale up --ssh",
+    )
+    assert sandbox["command"].call_count == 1
+    bootstrap = json.loads(sandbox["command"].calls.last.request.content)
+    assert bootstrap["timeoutSeconds"] == 600
+    assert "TAILSCALE_AUTHKEY=tskey-test" in bootstrap["command"]
+    assert "tailscale up --ssh" in bootstrap["command"]
 
 
 @pytest.mark.respx(assert_all_called=False)
@@ -356,6 +377,21 @@ async def test_template_build_saves_a_snapshot_of_the_set_up_builder(provider, s
         "saving snapshot",
     ]
     assert sandbox["delete"].called
+
+
+@pytest.mark.respx(assert_all_called=False)
+async def test_a_tailnet_template_installs_tailscale_before_the_script(provider, sandbox, snapshot):
+    provider.tailnet = True
+    builder = Builder([])
+    steps: list[str] = []
+    await build(provider, builder, steps)
+
+    install = (
+        f"sudo sh -c {shlex.quote(TAILSCALE_INSTALL)}"
+        " && sudo systemctl stop tailscaled && sudo rm -rf /var/lib/tailscale"
+    )
+    assert builder.commands.index(install) < builder.commands.index("mktemp")
+    assert steps.index("installing Tailscale") < steps.index("running setup script")
 
 
 @pytest.mark.respx(assert_all_called=False)

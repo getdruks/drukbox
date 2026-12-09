@@ -14,10 +14,10 @@ from providers import environment
 from providers.base import VMCreateResult, VMProvider
 from providers.capabilities import RecordStep, TemplateCapability
 from providers.exceptions import ProviderCommandError, ProviderTransportError
-from providers.setup_script import run_setup_script
+from providers.setup_script import TAILSCALE_INSTALL, run_setup_script
 from providers.ssh_keys import generate_ed25519_keypair
 
-from .api import BoatAPI
+from .api import COMMAND_TIMEOUT, LONGEST_COMMAND_TIMEOUT, BoatAPI
 from .exceptions import BoatError, BoatNotFoundError
 from .settings import BoatSettings
 
@@ -33,6 +33,7 @@ class BoatProvider(VMProvider, TemplateCapability):
         self.api = api
         self.settings = settings
         self.service_label = service_label
+        self.tailnet = settings.tailnet
 
     @classmethod
     def from_settings(cls) -> Self:
@@ -62,7 +63,7 @@ class BoatProvider(VMProvider, TemplateCapability):
         size = instance_type or self.settings.instance_type
         if size not in {"small", "default", "large"}:
             raise ProviderCommandError("Boat instance_type must be small, default, or large")
-        script = environment.get_cloud_init("", env)
+        script = environment.get_cloud_init(setup_script or "", env)
         private_key, public_key = generate_ed25519_keypair()
         resource_name = f"{self.service_label}:{name}"
         try:
@@ -73,7 +74,12 @@ class BoatProvider(VMProvider, TemplateCapability):
             raise ProviderTransportError("Boat sandbox allocation failed") from exc
         try:
             await self.api.wait_ready(sandbox_id)
-            await self.api.run_command(sandbox_id, f"sudo -n bash -e -c {shlex.quote(script)}")
+            # The tailnet bootstrap installs Tailscale on a box that lacks it.
+            await self.api.run_command(
+                sandbox_id,
+                f"sudo -n bash -e -c {shlex.quote(script)}",
+                timeout_seconds=LONGEST_COMMAND_TIMEOUT if self.tailnet else COMMAND_TIMEOUT,
+            )
             host, port, username, _ = await self.api.configure_ssh(sandbox_id, public_key)
         except (BoatError, KeyError, TypeError, ValueError) as exc:
             with contextlib.suppress(BoatError):
@@ -181,6 +187,15 @@ class BoatProvider(VMProvider, TemplateCapability):
                 # Every host booted from the snapshot would otherwise accept the builder's key.
                 key = public_key.split()[1]
                 await connection.run(f"sed -i '\\|{key}|d' ~/.ssh/authorized_keys", check=True)
+                if self.tailnet:
+                    await record_step("installing Tailscale")
+                    # A started tailscaled made a machine key, which every host from
+                    # the snapshot would otherwise share.
+                    await connection.run(
+                        f"sudo sh -c {shlex.quote(TAILSCALE_INSTALL)}"
+                        " && sudo systemctl stop tailscaled && sudo rm -rf /var/lib/tailscale",
+                        check=True,
+                    )
                 await run_setup_script(
                     connection, setup_script=setup_script, record_step=record_step, sudo=True
                 )

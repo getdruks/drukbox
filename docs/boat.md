@@ -4,9 +4,10 @@
 direct SSH coordinates. The response contains a per-host private key once.
 The provider uses the public Boat HTTP API. It needs no Boat CLI or SDK.
 
-Boat supplies an Ubuntu VM with passwordless sudo. The provider uses this
-external SSH path and does not join the tailnet. The secrets proxy must accept
-connections from the sandbox.
+Boat supplies an Ubuntu VM with passwordless sudo. Callers reach it over
+Boat's external SSH path. With `BOAT_TAILNET=true` the host also joins the
+tailnet; see [Tailnet](#tailnet). Off the tailnet, the secrets proxy must
+accept connections from the sandbox.
 
 ## Configuration
 
@@ -25,12 +26,36 @@ through the standard settings loader.
 | `BOAT_PROVISION_TIMEOUT` | `300` | Readiness timeout in seconds |
 | `BOAT_SNAPSHOT_TIMEOUT` | `1800` | Saved snapshot timeout of a template build in seconds |
 | `BOAT_BOOTSTRAP_SSH_TIMEOUT_SECONDS` | `120` | SSH keyscan timeout in seconds |
+| `BOAT_TAILNET` | `false` | Join each host to the tailnet. The host keeps its Boat SSH address. |
 
 `instance_type` in a host request overrides `BOAT_INSTANCE_TYPE`.
 `image` selects a named Boat snapshot. The reserved value `default` selects
 the native image. OCI images and custom disk sizes are unsupported. A named
 snapshot must retain Bash, sudo, SSH, and the standard Ubuntu certificate
 tools.
+
+## Tailnet
+
+With `BOAT_TAILNET=true`, provisioning needs the `TAILSCALE_` settings
+from [Networking](networking.md). The tailnet SSH policy must let callers
+log in as `user`.
+
+Drukbox writes the environment and runs the tailnet bootstrap in one
+command through the command API. On the native image the bootstrap first
+installs Tailscale (see [Networking](networking.md)), so Boat stops the
+command after 600 seconds, its longest limit, instead of 120. The
+bootstrap starts `tailscaled` with systemd and joins the tailnet with
+Tailscale SSH. Drukbox waits for the device and scans the host keys on
+the tailnet and on the Boat SSH address.
+
+A template built with `BOAT_TAILNET=true` installs Tailscale before the
+setup script and clears its state, so its hosts skip the install and do
+not share a Tailscale machine key.
+
+The systemd `tailscaled` needs a TUN device, which gives programs in the
+sandbox routes to the secrets proxy on the tailnet. Boat does not document
+`/dev/net/tun`. Without it, `tailscaled` does not start and provisioning
+fails.
 
 ## Templates
 
@@ -109,4 +134,5 @@ snapshot remains independent.
 - [SSH access](https://docs.boat.dev/ssh-access.md)
 
 Provider and HTTP tests use mocked responses. They do not prove live account
-permissions, SSH connectivity, proxy access, or provider capacity.
+permissions, SSH connectivity, the tailnet join, proxy access, or provider
+capacity.
