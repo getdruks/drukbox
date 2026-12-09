@@ -3,6 +3,7 @@ import email
 import email.policy
 import functools
 import json
+import shlex
 import socket
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
@@ -20,6 +21,7 @@ from providers.exceptions import (
 from providers.hetzner.exceptions import HetznerNotFoundError, HetznerTransportError
 from providers.hetzner.provider import HetznerProvider
 from providers.hetzner.settings import HetznerSettings
+from providers.setup_script import TAILSCALE_INSTALL
 
 
 def _settings(**overrides: Any) -> HetznerSettings:
@@ -200,7 +202,15 @@ class AnyKey(asyncssh.SSHServer):
 
 
 # Commands that would change this machine, or that it lacks, succeed without running.
-SKIPPED_COMMANDS = {"cloud-init status --wait", "rm -f /root/.ssh/authorized_keys"}
+TAILSCALE_INSTALL_COMMAND = (
+    f"sh -c {shlex.quote(TAILSCALE_INSTALL)}"
+    " && systemctl stop tailscaled && rm -rf /var/lib/tailscale"
+)
+SKIPPED_COMMANDS = {
+    "cloud-init status --wait",
+    "rm -f /root/.ssh/authorized_keys",
+    TAILSCALE_INSTALL_COMMAND,
+}
 
 
 @pytest.fixture
@@ -291,6 +301,24 @@ async def test_build_template_image_runs_the_script_and_snapshots_the_builder(bu
         "powering off builder",
         "creating snapshot",
     ]
+
+
+@pytest.mark.asyncio
+async def test_a_tailnet_template_installs_tailscale_before_the_script(builder):
+    provider = HetznerProvider(_builder_api_mock(), _settings(tailnet=True))
+    steps: list[str] = []
+
+    await _build(provider, "echo installing\n", steps)
+
+    assert builder.index(TAILSCALE_INSTALL_COMMAND) < builder.index("mktemp")
+    assert steps.index("installing Tailscale") < steps.index("running setup script")
+
+
+@pytest.mark.asyncio
+async def test_a_template_off_the_tailnet_has_no_tailscale(builder):
+    await _build(HetznerProvider(_builder_api_mock(), _settings()), "echo installing\n", [])
+
+    assert TAILSCALE_INSTALL_COMMAND not in builder
 
 
 @pytest.mark.asyncio

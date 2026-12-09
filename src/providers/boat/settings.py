@@ -21,3 +21,4 @@ class BoatSettings(BaseSettings):
     provision_timeout: float = Field(default=300, gt=0)
     snapshot_timeout: float = Field(default=1800, gt=0)
     bootstrap_ssh_timeout_seconds: float = Field(default=120, gt=0)
+    tailnet: bool = False

@@ -30,6 +30,7 @@ from providers import exceptions as provider_exceptions
 from providers.base import VMProvider
 from providers.environment import get_persist
 from providers.registry import get_provider_names, get_vm_provider
+from providers.setup_script import TAILSCALE_INSTALL
 from secrets_exchange.client import SecretsExchange
 from secrets_exchange.secrets import IssuerError, IssuerRefusedError, Secret
 from service_accounts.models import ServiceAccount
@@ -38,9 +39,13 @@ from templates.models import Template, TemplateStatus
 
 logger = logging.getLogger(__name__)
 
-_SANDBOX_BOOTSTRAP_SCRIPT = (
-    pathlib.Path(__file__).resolve().parent / "scripts" / "sandbox_bootstrap.sh"
-).read_text(encoding="utf-8")
+_shebang, _, _join = (
+    (pathlib.Path(__file__).resolve().parent / "scripts" / "sandbox_bootstrap.sh")
+    .read_text(encoding="utf-8")
+    .partition("\n")
+)
+# The bootstrap installs Tailscale under its own shebang, before the join needs it.
+_SANDBOX_BOOTSTRAP_SCRIPT = f"{_shebang}\n{TAILSCALE_INSTALL}{_join}"
 DELETE_BLOCKED_STATUSES = frozenset(
     {
         HostStatus.PROVISIONING.value,

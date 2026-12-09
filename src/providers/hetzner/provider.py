@@ -196,6 +196,7 @@ class HetznerProvider(VMProvider, TemplateCapability):
                     setup_script=setup_script,
                     record_step=record_step,
                     connect_timeout_seconds=self.settings.bootstrap_ssh_timeout_seconds,
+                    tailnet=self.tailnet,
                 )
             await record_step("powering off builder")
             await self.api.power_off(server_id)

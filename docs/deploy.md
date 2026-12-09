@@ -348,10 +348,10 @@ reads the same `drukbox.env` and connects to the same database.
 ## Choose a networking mode
 
 Each provider decides whether its hosts join your tailnet. Cloudflare,
-Daytona, E2B, and Vercel always join it. Docker, docker-sbx, and Boat
-never do. AWS, Hetzner, Exoscale, and exe.dev join it when
-`AWS_TAILNET`, `HETZNER_TAILNET`, `EXOSCALE_TAILNET`, or `EXE_TAILNET`
-is `true` (default `false`).
+Daytona, E2B, and Vercel always join it. Docker and docker-sbx never
+do. AWS, Hetzner, Exoscale, exe.dev, and Boat join it when
+`AWS_TAILNET`, `HETZNER_TAILNET`, `EXOSCALE_TAILNET`, `EXE_TAILNET`, or
+`BOAT_TAILNET` is `true` (default `false`).
 
 Off the tailnet, callers reach sandboxes over the provider's public
 path. On AWS this means per-VM keypairs and the managed security
@@ -696,6 +696,15 @@ the image or template already has it, with the key and passwordless
 sudo before sshd starts. On the tailnet, Tailscale SSH ignores the key:
 the tailnet SSH policy must let callers reach the sandbox tag as that
 user.
+
+With `HETZNER_TAILNET=true`, a host from a system image such as
+`ubuntu-24.04` installs Tailscale at boot before it joins the tailnet;
+see [Networking](networking.md#on-the-tailnet-the-overlay-is-the-security-model).
+Provisioning waits `DEVICE_DISCOVERY_TIMEOUT_SECONDS` (180 s) for the
+device, and the boot with the install can take longer. Use a template,
+or raise the timeout. A template built with `HETZNER_TAILNET=true`
+installs Tailscale before the setup script and clears its state, so its
+hosts skip the install.
 
 A Hetzner template is a server snapshot. `POST /templates` resolves the
 base image name, such as `ubuntu-24.04`, to the id of its build for the

@@ -1,4 +1,5 @@
 import collections
+import pathlib
 import shlex
 import time
 from collections.abc import AsyncIterable
@@ -12,6 +13,8 @@ from providers.exceptions import ProviderCommandError, ProviderTransportError
 SETUP_OUTPUT_INTERVAL_SECONDS = 3.0
 # A failed build's error carries the script's last lines, which explain the failure.
 FAILURE_OUTPUT_LINES = 20
+# A box on the tailnet needs Tailscale before it can join.
+TAILSCALE_INSTALL = (pathlib.Path(__file__).parent / "scripts" / "install_tailscale.sh").read_text()
 
 
 async def show_output(lines: AsyncIterable[str], record_step: RecordStep) -> list[str]:

@@ -14,6 +14,9 @@ logger = logging.getLogger(__name__)
 
 # Every attempt reuses one idempotency key, so a lost response cannot allocate twice.
 CREATE_RETRIES = 2
+# Seconds before Boat stops a command. 600 is the longest Boat allows.
+COMMAND_TIMEOUT = 120
+LONGEST_COMMAND_TIMEOUT = 600
 
 
 class BoatAPI:
@@ -76,12 +79,12 @@ class BoatAPI:
             return ssh["machineIp"], 22, ssh["sshUser"], ssh["hostKey"]
         raise exceptions.BoatCommandError("Boat returned no SSH address")
 
-    async def run_command(self, sandbox_id: str, command: str) -> None:
+    async def run_command(self, sandbox_id: str, command: str, *, timeout_seconds: int) -> None:
         result = await self.request(
             "POST",
             f"sandboxes/{sandbox_id}/commands",
-            json={"command": command, "timeoutSeconds": 120},
-            timeout=130,
+            json={"command": command, "timeoutSeconds": timeout_seconds},
+            timeout=timeout_seconds + 10,
         )
         if result["timedOut"] or result["exitCode"] != 0 or not result["success"]:
             raise exceptions.BoatCommandError("Boat sandbox command failed")
