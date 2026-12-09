@@ -683,12 +683,19 @@ Hetzner provider:
 | `HETZNER_SERVER_TYPE` | `cx23` | Server type when the caller omits `instance_type`, e.g. `cx23`, `cx33`. Hetzner retires older generations (e.g. `cx22`); a deprecated type fails provisioning with a 422. |
 | `HETZNER_API_TIMEOUT` | `30.0` | Timeout for Hetzner API calls. |
 | `HETZNER_BOOTSTRAP_SSH_TIMEOUT_SECONDS` | `120.0` | ssh-keyscan retry budget for a fresh server. |
-| `HETZNER_SSH_USERNAME` | `root` | In-VM user callers SSH as. |
+| `HETZNER_SSH_USERNAME` | `root` | In-VM user callers SSH as. A user other than `root` gets the host's key and passwordless sudo. |
 | `HETZNER_TAILNET` | `false` | Join each host to the tailnet. The host keeps its key-locked public IP. |
 
 A fresh Hetzner server has no firewall — port 22 is open and SSH is
 key-only. Drukbox mints a per-VM ed25519 key on or off the tailnet;
 there is no security-group or ingress-CIDR configuration to manage.
+
+Hetzner attaches the key to `root`. When `HETZNER_SSH_USERNAME` names
+another user, the host's cloud-init adds that user, or updates it when
+the image or template already has it, with the key and passwordless
+sudo before sshd starts. On the tailnet, Tailscale SSH ignores the key:
+the tailnet SSH policy must let callers reach the sandbox tag as that
+user.
 
 A Hetzner template is a server snapshot. `POST /templates` resolves the
 base image name, such as `ubuntu-24.04`, to the id of its build for the

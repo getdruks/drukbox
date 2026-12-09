@@ -1,5 +1,8 @@
 import asyncio
+import email
+import email.policy
 import functools
+import json
 import socket
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
@@ -8,6 +11,7 @@ import asyncssh
 import pytest
 
 from core.settings import get_settings
+from providers import environment
 from providers.exceptions import (
     ProviderCommandError,
     ProviderNotFoundError,
@@ -101,14 +105,43 @@ async def test_create_vm_deletes_key_when_create_server_fails():
 
 
 @pytest.mark.asyncio
-async def test_create_vm_uses_custom_ssh_username():
+async def test_create_vm_adds_a_non_root_user_with_the_key_and_sudo():
     api = _api_mock()
-    provider = HetznerProvider(api, _settings(ssh_username="sandbox"))
+    provider = HetznerProvider(api, _settings(ssh_username="druks"))
 
     result = await provider.create_vm(
-        name="sb-test", image="ubuntu-24.04", env={}, setup_script="echo hi"
+        name="sb-test", image="ubuntu-24.04", env={"FOO": "bar"}, setup_script="echo hi"
     )
-    assert result.ssh_username == "sandbox"
+
+    assert result.ssh_username == "druks"
+    user_data = email.message_from_string(
+        api.create_server.await_args.kwargs["user_data"], policy=email.policy.default
+    )
+    cloud_config, script = user_data.iter_parts()
+    assert cloud_config.get_content_type() == "text/cloud-config"
+    header, _, body = cloud_config.get_content().partition("\n")
+    assert header == "#cloud-config"
+    assert json.loads(body)["users"] == [
+        "default",
+        {
+            "name": "druks",
+            "shell": "/bin/bash",
+            "sudo": "ALL=(ALL) NOPASSWD:ALL",
+            "ssh_authorized_keys": [api.ensure_ssh_key.await_args.kwargs["public_key"]],
+        },
+    ]
+    assert script.get_content_type() == "text/x-shellscript"
+    assert script.get_content() == environment.get_cloud_init("echo hi", {"FOO": "bar"})
+
+
+@pytest.mark.asyncio
+async def test_create_vm_as_root_sends_the_script_alone():
+    api = _api_mock()
+    provider = HetznerProvider(api, _settings())
+
+    await provider.create_vm(name="sb-test", image="ubuntu-24.04", env={}, setup_script="echo hi")
+
+    assert api.create_server.await_args.kwargs["user_data"] == "#!/bin/sh\necho hi"
 
 
 @pytest.mark.asyncio

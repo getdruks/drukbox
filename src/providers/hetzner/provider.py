@@ -1,7 +1,10 @@
 import asyncio
 import contextlib
+import json
 import logging
 import uuid
+from email.mime.multipart import MIMEMultipart
+from email.mime.text import MIMEText
 from typing import ClassVar, Self
 
 from core.settings import get_settings
@@ -86,6 +89,26 @@ class HetznerProvider(VMProvider, TemplateCapability):
             raise ProviderTransportError(str(exc)) from exc
 
         user_data = environment.get_cloud_init(setup_script or "", env)
+        username = self.settings.ssh_username
+        if username != "root":
+            # cloud-config adds the user in cloud-init's network stage, ahead of
+            # sshd, so the key works once ssh-keyscan answers. The script runs later.
+            # "default" keeps the image's own default user.
+            cloud_config = {
+                "users": [
+                    "default",
+                    {
+                        "name": username,
+                        "shell": "/bin/bash",
+                        "sudo": "ALL=(ALL) NOPASSWD:ALL",
+                        "ssh_authorized_keys": [public_key],
+                    },
+                ]
+            }
+            message = MIMEMultipart()
+            message.attach(MIMEText(f"#cloud-config\n{json.dumps(cloud_config)}\n", "cloud-config"))
+            message.attach(MIMEText(user_data, "x-shellscript"))
+            user_data = message.as_string()
         try:
             server_id = await self.api.create_server(
                 name=name,
@@ -109,7 +132,7 @@ class HetznerProvider(VMProvider, TemplateCapability):
             name=name,
             ssh_port=22,
             ssh_host=ssh_host,
-            ssh_username=self.settings.ssh_username,
+            ssh_username=username,
             private_key=private_key,
         )
 
