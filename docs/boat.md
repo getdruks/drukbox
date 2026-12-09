@@ -11,8 +11,9 @@ connections from the sandbox.
 ## Configuration
 
 Set `BOAT_API_TOKEN` to an API key with sandbox read, create, update, command,
-SSH-key, and delete permissions. The provider also reads deployment secrets
-from files through the standard settings loader.
+SSH-key, and delete permissions. Templates also need saved snapshot read and
+write permissions. The provider also reads deployment secrets from files
+through the standard settings loader.
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
@@ -22,13 +23,52 @@ from files through the standard settings loader.
 | `BOAT_INSTANCE_TYPE` | `default` | `small`, `default`, or `large` |
 | `BOAT_API_TIMEOUT` | `30` | HTTP timeout in seconds |
 | `BOAT_PROVISION_TIMEOUT` | `300` | Readiness timeout in seconds |
+| `BOAT_SNAPSHOT_TIMEOUT` | `1800` | Saved snapshot timeout of a template build in seconds |
 | `BOAT_BOOTSTRAP_SSH_TIMEOUT_SECONDS` | `120` | SSH keyscan timeout in seconds |
 
 `instance_type` in a host request overrides `BOAT_INSTANCE_TYPE`.
 `image` selects a named Boat snapshot. The reserved value `default` selects
-the native image. OCI images, custom disk sizes, and template builds are
-unsupported. A named snapshot must retain Bash, sudo, SSH, and the standard
-Ubuntu certificate tools.
+the native image. OCI images and custom disk sizes are unsupported. A named
+snapshot must retain Bash, sudo, SSH, and the standard Ubuntu certificate
+tools.
+
+## Templates
+
+A template is a Boat saved snapshot. `POST /templates` with
+`{"provider": "boat"}` builds one:
+
+1. Drukbox creates a builder sandbox from `base_image` with snapshots on,
+   because Boat cannot save a sandbox created without them. `base_image` is
+   `default` or a named snapshot, as for a host.
+2. It connects over SSH, pinned to the host key that Boat returns. Unlike
+   the command call that provisions a host, SSH puts no time limit on the
+   script. It removes the builder's key from `~/.ssh/authorized_keys`, so
+   hosts booted from the snapshot do not accept it. It writes the setup
+   script to a file and runs it with `sudo sh` and no stdin, then flushes
+   the disk with `sync`. The script's output becomes the build step.
+3. It saves the builder under a name made from `SERVICE_LABEL`, the
+   template label, and a hash of the base image and the setup script. It
+   polls the snapshot until Boat reports it `ready`.
+4. It deletes the builder, also when the build fails. A builder that a
+   timeout interrupted before Boat returned its ID is found by its name,
+   `SERVICE_LABEL:template-builder:<id>`. A failed deletion is logged with
+   that name.
+
+A failed script fails the template. Its exit status and the end of its
+output are in `last_error`. A snapshot status other than `saving` or `ready`
+fails the template too. `TEMPLATE_BUILD_TIMEOUT` bounds steps 1 and 2.
+`BOAT_SNAPSHOT_TIMEOUT` bounds the save on its own, because Boat refuses to
+delete a snapshot while it saves. A save that fails deletes the snapshot it
+started. A save still running at the timeout may be left behind; Drukbox
+logs its name. A host created from the template boots
+with `from` set to the snapshot name. Deleting the template, or the janitor
+reaping it, deletes the saved snapshot. A snapshot that is already gone
+counts as deleted.
+
+Saving needs Boat's $100 plan. On a lower plan, `last_error` names
+`HTTP 403 plan_required`. Every Boat API error names Boat's error code this
+way, never the error message. The plan includes 50 saved snapshots. Boat
+charges each extra one by the day.
 
 The provider sets `noEnv: true`. Boat account credentials, repositories, and
 secret files do not enter the sandbox. Drukbox writes its environment through
@@ -36,13 +76,13 @@ the command API and installs the proxy CA before it returns the host.
 
 ## Lifecycle
 
-The provider sets `ttlSeconds: null` and disables snapshots. Drukbox leases
-and the janitor own host expiry. Provisioning fails if Boat imposes an archival
-deadline, for example on a restricted account.
+The provider sets `ttlSeconds: null` and disables snapshots for a host.
+Drukbox leases and the janitor own host expiry. Provisioning fails if Boat
+imposes an archival deadline, for example on a restricted account.
 
-The Boat display name is `SERVICE_LABEL:host-name`. Drukbox uses this exact
-name for teardown and follows every page of the sandbox list. Keep
-`SERVICE_LABEL` stable while hosts exist.
+The create request sets the Boat display name to `SERVICE_LABEL:host-name`.
+Drukbox uses this exact name for teardown and follows every page of the
+sandbox list. Keep `SERVICE_LABEL` stable while hosts exist.
 
 Create requests use a stable idempotency key. The adapter retries transport
 failures with the same body and key. If all attempts fail before Boat returns
@@ -64,6 +104,9 @@ snapshot remains independent.
 - [SSH key and coordinates](https://docs.boat.dev/api/reference/agent/configure-sandbox-ssh-key)
 - [Permanent deletion](https://docs.boat.dev/api/reference/sandboxes/permanently-delete-sandbox-data)
 - [Machine capabilities](https://docs.boat.dev/machines)
+- [Saved snapshots](https://docs.boat.dev/snapshots/templates.md)
+- [Save a saved snapshot](https://docs.boat.dev/api/reference/snapshots/save-saved-snapshot.md)
+- [SSH access](https://docs.boat.dev/ssh-access.md)
 
 Provider and HTTP tests use mocked responses. They do not prove live account
 permissions, SSH connectivity, proxy access, or provider capacity.
