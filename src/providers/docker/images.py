@@ -2,17 +2,14 @@ import hashlib
 import io
 import re
 import tarfile
-import time
 
 from core.settings import get_settings
 from providers.capabilities import RecordStep
 from providers.exceptions import ProviderNotFoundError, ProviderTransportError
+from providers.setup_script import show_output
 
 from .api import DockerAPI
 from .exceptions import DockerImageNotFoundError, DockerProviderError
-
-# A setup script can print thousands of lines. The step shows one per interval.
-SETUP_OUTPUT_INTERVAL_SECONDS = 3.0
 
 
 def derive_image_name(
@@ -69,18 +66,7 @@ async def build_derived_image(
     context_tar = create_build_context(base_image=base_image, setup_script=setup_script)
     try:
         await record_step("running setup script")
-        shown_at = time.monotonic()
-        line = ""
-        try:
-            async for line in docker.build_image(image, context_tar):
-                if time.monotonic() - shown_at >= SETUP_OUTPUT_INTERVAL_SECONDS:
-                    await record_step(f"running setup script: {line}")
-                    shown_at = time.monotonic()
-        except DockerProviderError:
-            # The interval can hide the last line, the one that explains a failed script.
-            if line:
-                await record_step(f"running setup script: {line}")
-            raise
+        await show_output(docker.build_image(image, context_tar), record_step)
         if settings.template_repository:
             await record_step("pushing image")
             await docker.push_image(

@@ -5,11 +5,14 @@ from typing import Any, Self
 
 import httpx
 
-from .exceptions import HetznerTransportError, HetznerVMNotFoundError
+from .exceptions import HetznerNotFoundError, HetznerTransportError
 from .settings import HetznerSettings
 
 _RUN_TO_IP_TIMEOUT_SECONDS = 300
 _RUN_TO_IP_POLL_SECONDS = 3.0
+# A snapshot copies the whole disk, which takes minutes on a large server type.
+_ACTION_TIMEOUT_SECONDS = 1800
+_ACTION_POLL_SECONDS = 5.0
 
 
 class HetznerAPI:
@@ -58,7 +61,7 @@ class HetznerAPI:
         existing = await self._request("GET", "/ssh_keys", params={"name": name})
         keys = existing["ssh_keys"]
         if keys:
-            with contextlib.suppress(HetznerVMNotFoundError):
+            with contextlib.suppress(HetznerNotFoundError):
                 # A list/delete race (the key was removed between GET and DELETE)
                 # makes DELETE 404; treat it as success, like delete_server, so a
                 # race can't abort the rest of VM teardown.
@@ -110,6 +113,49 @@ class HetznerAPI:
                 )
             await asyncio.sleep(_RUN_TO_IP_POLL_SECONDS)
 
+    async def find_image_id(self, name: str) -> str:
+        """The id of the system image ``name`` built for the default server type's
+        architecture. Hetzner gives the x86 and arm builds of an image one name."""
+        server_types = await self._request(
+            "GET", "/server_types", params={"name": self.server_type}
+        )
+        if not server_types["server_types"]:
+            raise HetznerNotFoundError(f"server type {self.server_type!r} was not found")
+        architecture = server_types["server_types"][0]["architecture"]
+        images = await self._request(
+            "GET",
+            "/images",
+            params={"name": name, "type": "system", "architecture": architecture},
+        )
+        if not images["images"]:
+            raise HetznerNotFoundError(f"image {name!r} was not found for {architecture}")
+        return str(images["images"][0]["id"])
+
+    async def power_off(self, server_id: str) -> None:
+        response = await self._request("POST", f"/servers/{server_id}/actions/poweroff")
+        await self._wait_for_action(response["action"]["id"])
+
+    async def create_snapshot(
+        self, server_id: str, *, description: str, labels: dict[str, str]
+    ) -> str:
+        response = await self._request(
+            "POST",
+            f"/servers/{server_id}/actions/create_image",
+            json={"type": "snapshot", "description": description, "labels": labels},
+        )
+        image_id = str(response["image"]["id"])
+        try:
+            await self._wait_for_action(response["action"]["id"])
+        except HetznerTransportError:
+            # A failed or stalled snapshot would otherwise stay in the project, billed.
+            with contextlib.suppress(HetznerNotFoundError):
+                await self.delete_image(image_id)
+            raise
+        return image_id
+
+    async def delete_image(self, image_id: str) -> None:
+        await self._request("DELETE", f"/images/{image_id}")
+
     async def find_server_id_by_name(self, name: str) -> str | None:
         response = await self._request("GET", "/servers", params={"name": name})
         servers = response["servers"]
@@ -120,7 +166,7 @@ class HetznerAPI:
     async def delete_server(self, server_id: str) -> None:
         try:
             await self._request("DELETE", f"/servers/{server_id}")
-        except HetznerVMNotFoundError:
+        except HetznerNotFoundError:
             # Idempotent teardown: a 404 means the server is already gone, which
             # is the caller's intent. Operator cleanup can also race us.
             return
@@ -134,6 +180,22 @@ class HetznerAPI:
             return
         await self._client.aclose()
         self._client = None
+
+    async def _wait_for_action(self, action_id: int) -> None:
+        deadline = time.monotonic() + _ACTION_TIMEOUT_SECONDS
+        while True:
+            action = (await self._request("GET", f"/actions/{action_id}"))["action"]
+            if action["status"] == "success":
+                return
+            if action["status"] == "error":
+                raise HetznerTransportError(
+                    f"action {action['command']} failed: {action['error']['message']}"
+                )
+            if time.monotonic() >= deadline:
+                raise HetznerTransportError(
+                    f"action {action['command']} did not finish within {_ACTION_TIMEOUT_SECONDS}s"
+                )
+            await asyncio.sleep(_ACTION_POLL_SECONDS)
 
     async def _request(
         self,
@@ -149,7 +211,7 @@ class HetznerAPI:
             raise HetznerTransportError(f"Hetzner API transport failed: {exc}") from exc
 
         if response.status_code == 404:
-            raise HetznerVMNotFoundError(_error_message(response))
+            raise HetznerNotFoundError(_error_message(response))
 
         if response.status_code >= 400:
             raise HetznerTransportError(
