@@ -1,17 +1,29 @@
+import asyncio
+import contextlib
+import logging
+import uuid
 from typing import ClassVar, Self
 
 from core.settings import get_settings
 from providers import environment
 from providers.base import VMCreateResult, VMProvider
-from providers.exceptions import ProviderNotFoundError, ProviderTransportError
+from providers.capabilities import RecordStep, TemplateCapability
+from providers.exceptions import (
+    ProviderCommandError,
+    ProviderNotFoundError,
+    ProviderTransportError,
+)
 from providers.ssh_keys import generate_ed25519_keypair
 
 from .api import HetznerAPI
-from .exceptions import HetznerProviderError
+from .builder import set_up_builder
+from .exceptions import HetznerNotFoundError, HetznerProviderError
 from .settings import HetznerSettings
 
+logger = logging.getLogger(__name__)
 
-class HetznerProvider(VMProvider):
+
+class HetznerProvider(VMProvider, TemplateCapability):
     name: ClassVar[str] = "hetzner"
     diagnose_hint: ClassVar[str] = "check_hetzner_api_token_and_location"
     # instance_type maps onto Hetzner's server type; root disk size is fixed
@@ -114,6 +126,81 @@ class HetznerProvider(VMProvider):
             if not server_id:
                 raise ProviderNotFoundError(f"hetzner VM '{name}' was not found")
             await self.api.delete_server(server_id)
+        except HetznerProviderError as exc:
+            raise ProviderTransportError(str(exc)) from exc
+
+    async def refresh_base_image(self, image: str) -> str:
+        # An id names one image already.
+        if image.isdigit():
+            return image
+        try:
+            return await self.api.find_image_id(image)
+        except HetznerProviderError as exc:
+            raise ProviderTransportError(str(exc)) from exc
+
+    async def build_template_image(
+        self,
+        *,
+        base_image: str,
+        setup_script: str,
+        label: str,
+        record_step: RecordStep,
+    ) -> str:
+        # The builder joins no tailnet and gets no env, so the snapshot holds no secret.
+        name = f"template-{uuid.uuid4().hex[:12]}"
+        key_name = f"drukbox-{name}"
+        private_key, public_key = generate_ed25519_keypair()
+        labels = {"managed-by": self._service_label, "drukbox-host-name": name}
+        timeout = get_settings().template_build_timeout
+        try:
+            # Bounds the boot and the setup script, which can hang. The snapshot
+            # actions run after it, bounded by their own deadline, so a timeout
+            # never cancels a snapshot halfway and orphans it.
+            async with asyncio.timeout(timeout):
+                await record_step("booting builder")
+                await self.api.ensure_ssh_key(name=key_name, public_key=public_key, labels=labels)
+                server_id = await self.api.create_server(
+                    name=name,
+                    image=base_image,
+                    ssh_key_name=key_name,
+                    user_data="",
+                    labels=labels,
+                )
+                host = await self.api.wait_for_running_with_ip(server_id)
+                await set_up_builder(
+                    host=host,
+                    private_key=private_key,
+                    setup_script=setup_script,
+                    record_step=record_step,
+                    connect_timeout_seconds=self.settings.bootstrap_ssh_timeout_seconds,
+                )
+            await record_step("powering off builder")
+            await self.api.power_off(server_id)
+            await record_step("creating snapshot")
+            return await self.api.create_snapshot(
+                server_id,
+                description=label,
+                labels={"managed-by": self._service_label},
+            )
+        except TimeoutError as exc:
+            raise ProviderCommandError(
+                f"template build exceeded the {timeout}-second build timeout"
+            ) from exc
+        except HetznerProviderError as exc:
+            raise ProviderTransportError(str(exc)) from exc
+        finally:
+            with contextlib.suppress(ProviderNotFoundError):
+                try:
+                    await self.delete_vm(name)
+                except ProviderTransportError:
+                    # The snapshot or the build's own error outlives a failed cleanup.
+                    logger.exception("template builder was not deleted: name=%s", name)
+
+    async def delete_template_image(self, image: str) -> None:
+        try:
+            await self.api.delete_image(image)
+        except HetznerNotFoundError as exc:
+            raise ProviderNotFoundError(f"hetzner snapshot '{image}' was not found") from exc
         except HetznerProviderError as exc:
             raise ProviderTransportError(str(exc)) from exc
 

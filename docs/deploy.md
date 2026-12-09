@@ -397,8 +397,9 @@ it is set, and keep the image local when it is not. The `docker-sbx` daemon
 has its own registry login. drukbox loads each template into that daemon
 and does not give it these credentials.
 
-AWS, Hetzner, and Exoscale boot from machine images. They have no
-templates and do not use these settings.
+AWS, Hetzner, and Exoscale boot from machine images and do not use these
+settings. Hetzner keeps each template as a server snapshot; AWS and
+Exoscale have no templates.
 
 ## AWS credentials and IAM
 
@@ -688,6 +689,19 @@ Hetzner provider:
 A fresh Hetzner server has no firewall — port 22 is open and SSH is
 key-only. Drukbox mints a per-VM ed25519 key on or off the tailnet;
 there is no security-group or ingress-CIDR configuration to manage.
+
+A Hetzner template is a server snapshot. `POST /templates` resolves the
+base image name, such as `ubuntu-24.04`, to the id of its build for the
+`HETZNER_SERVER_TYPE` architecture. The build boots a builder server of
+that type with its own key, waits for cloud-init, removes root's
+`authorized_keys`, and runs the setup script as root over SSH from a file
+with no stdin. It then powers the builder off, snapshots it with the
+`managed-by` label, and deletes the builder and its key, after a failure
+or after `TEMPLATE_BUILD_TIMEOUT` too. The builder joins no tailnet and
+gets no secrets, so the snapshot holds neither. Hetzner bills each builder
+for a full hour and each snapshot for its size. Deleting the template
+deletes the snapshot. A template cannot boot a host whose `instance_type`
+has another CPU architecture than `HETZNER_SERVER_TYPE`.
 
 Exoscale provider:
 
