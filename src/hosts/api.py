@@ -13,7 +13,7 @@ from hosts.models import Host
 from hosts.schemas import ExpiresAt, HostCreate, HostOut
 from hosts.service import HostService
 from networking.tailscale import NetworkError
-from providers import exceptions as provider_exceptions
+from providers.exceptions import ProviderError, UnknownProviderError, UnsupportedSizingError
 
 logger = logging.getLogger(__name__)
 
@@ -60,13 +60,8 @@ async def create_host(
             disk_gb=host_create.disk_gb,
             cpu=host_create.cpu,
             memory_gb=host_create.memory_gb,
-            egress=host_create.egress,
         )
-    except (
-        provider_exceptions.UnknownProviderError,
-        provider_exceptions.UnsupportedSizingError,
-        provider_exceptions.CapabilityUnsupportedError,
-    ) as exc:
+    except (UnknownProviderError, UnsupportedSizingError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except SQLAlchemyError as exc:
         logger.exception("unexpected database error during host provisioning")
@@ -120,7 +115,7 @@ async def refresh_secret(
 async def delete_host(host_id: uuid.UUID, service: HostServiceDep) -> Response:
     try:
         await service.delete_host(host_id)
-    except (provider_exceptions.ProviderError, NetworkError) as exc:
+    except (ProviderError, NetworkError) as exc:
         logger.exception("unexpected error deleting sandbox host")
         raise HostTeardownError("host teardown could not be completed") from exc
     except SQLAlchemyError as exc:

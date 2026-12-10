@@ -5,10 +5,14 @@ from unittest.mock import AsyncMock, MagicMock
 
 import aiohttp
 import pytest
-from aiodocker import DockerContainerError, DockerError
+from aiodocker import DockerError
 
-from providers.docker import exceptions as docker_exceptions
 from providers.docker.api import DockerAPI
+from providers.docker.exceptions import (
+    DockerImageNotFoundError,
+    DockerTransportError,
+    DockerVMNotFoundError,
+)
 
 
 def _fake_docker(**overrides: object) -> SimpleNamespace:
@@ -70,7 +74,7 @@ async def test_run_container_translates_engine_errors() -> None:
     fake = _fake_docker()
     fake.containers.run.side_effect = DockerError(409, "name already in use")
 
-    with pytest.raises(docker_exceptions.DockerTransportError, match="name already in use"):
+    with pytest.raises(DockerTransportError, match="name already in use"):
         await _api(fake).run_container(
             name="sb-test", image="sandbox:latest", env={}, labels={}, ssh_host="127.0.0.1"
         )
@@ -87,7 +91,7 @@ async def test_published_ssh_port_raises_when_container_published_nothing() -> N
     fake = _fake_docker()
     fake.containers.container.return_value.port.return_value = None
 
-    with pytest.raises(docker_exceptions.DockerTransportError, match="published no SSH port"):
+    with pytest.raises(DockerTransportError, match="published no SSH port"):
         await _api(fake).published_ssh_port("sb-test")
 
 
@@ -95,7 +99,7 @@ async def test_missing_container_maps_to_not_found() -> None:
     fake = _fake_docker()
     fake.containers.container.return_value.port.side_effect = DockerError(404, "No such container")
 
-    with pytest.raises(docker_exceptions.DockerVMNotFoundError):
+    with pytest.raises(DockerVMNotFoundError):
         await _api(fake).published_ssh_port("sb-test")
 
 
@@ -135,7 +139,7 @@ async def test_build_failure_keeps_the_engine_detail() -> None:
     fake = _fake_docker()
     fake.images.build.side_effect = DockerError(0, "RUN sh /drukbox-setup.sh: exit code 127")
 
-    with pytest.raises(docker_exceptions.DockerTransportError, match="exit code 127"):
+    with pytest.raises(DockerTransportError, match="exit code 127"):
         async for _ in _api(fake).build_image("drukbox-template:123456789abc", b""):
             pass
 
@@ -161,7 +165,7 @@ async def test_pull_failure_does_not_reuse_the_cached_image() -> None:
     fake.images.pull.side_effect = DockerError(503, "registry unavailable")
 
     with pytest.raises(
-        docker_exceptions.DockerTransportError,
+        DockerTransportError,
         match=r"could not pull 'sandbox:latest' from its registry: .*registry unavailable",
     ):
         await _api(fake).pull_image("sandbox:latest")
@@ -180,7 +184,7 @@ async def test_pull_reports_an_image_that_no_registry_and_no_local_build_has() -
     fake.images.pull.side_effect = DockerError(404, "pull access denied")
     fake.images.inspect = AsyncMock(side_effect=DockerError(404, "No such image"))
 
-    with pytest.raises(docker_exceptions.DockerTransportError, match="pull access denied"):
+    with pytest.raises(DockerTransportError, match="pull access denied"):
         await _api(fake).pull_image("druks-sandbox:local")
 
 
@@ -188,7 +192,7 @@ async def test_pull_requires_a_registry_digest() -> None:
     fake = _fake_docker()
     fake.images.pull.return_value = [{"status": "pull finished"}]
 
-    with pytest.raises(docker_exceptions.DockerTransportError, match="no registry digest"):
+    with pytest.raises(DockerTransportError, match="no registry digest"):
         await _api(fake).pull_image("sandbox:latest")
 
 
@@ -196,7 +200,7 @@ async def test_missing_image_maps_to_not_found() -> None:
     fake = _fake_docker()
     fake.images.delete.side_effect = DockerError(404, "No such image")
 
-    with pytest.raises(docker_exceptions.DockerImageNotFoundError):
+    with pytest.raises(DockerImageNotFoundError):
         await _api(fake).remove_image("drukbox-template:missing")
 
 
@@ -243,7 +247,7 @@ async def test_unreachable_daemon_maps_to_transport_error() -> None:
     fake = _fake_docker()
     fake.version.side_effect = aiohttp.ClientError("connection refused")
 
-    with pytest.raises(docker_exceptions.DockerTransportError, match="connection refused"):
+    with pytest.raises(DockerTransportError, match="connection refused"):
         await _api(fake).server_version()
 
 
@@ -256,137 +260,3 @@ async def test_aclose_closes_the_client_once_created() -> None:
     await api.aclose()
 
     fake.close.assert_awaited_once_with()
-
-
-async def test_run_container_puts_the_container_on_its_network() -> None:
-    fake = _fake_docker()
-
-    await _api(fake).run_container(
-        name="sb-test",
-        image="sandbox:latest",
-        env={},
-        labels={},
-        ssh_host="127.0.0.1",
-        network="sandbox-public",
-    )
-
-    config = fake.containers.run.await_args.args[0]
-    assert config["HostConfig"]["NetworkMode"] == "sandbox-public"
-
-
-_GOOD_OPTIONS = {
-    "com.docker.network.bridge.name": "sandbox-public",
-    "com.docker.network.bridge.enable_icc": "false",
-}
-
-
-def _fake_networks(**inspection: object) -> SimpleNamespace:
-    network = SimpleNamespace(
-        show=AsyncMock(
-            return_value={"Name": "sandbox-public", "EnableIPv6": False, "Options": _GOOD_OPTIONS}
-            | inspection
-        )
-    )
-    return SimpleNamespace(create=AsyncMock(), get=AsyncMock(return_value=network))
-
-
-async def test_ensure_network_creates_an_isolated_bridge_named_like_the_network() -> None:
-    networks = _fake_networks()
-    fake = _fake_docker(networks=networks)
-
-    await _api(fake).ensure_network("sandbox-public")
-
-    networks.create.assert_awaited_once_with(
-        {
-            "Name": "sandbox-public",
-            "CheckDuplicate": True,
-            "Driver": "bridge",
-            "EnableIPv6": False,
-            "Options": _GOOD_OPTIONS,
-        }
-    )
-    networks.get.assert_awaited_once_with("sandbox-public")
-
-
-async def test_ensure_network_uses_an_existing_network_with_the_right_options() -> None:
-    networks = _fake_networks()
-    networks.create.side_effect = DockerError(409, "network with name already exists")
-    fake = _fake_docker(networks=networks)
-
-    await _api(fake).ensure_network("sandbox-public")
-
-    networks.get.assert_awaited_once_with("sandbox-public")
-
-
-@pytest.mark.parametrize(
-    ("inspection", "wrong"),
-    [
-        (
-            {"Options": _GOOD_OPTIONS | {"com.docker.network.bridge.name": "br-0123456789ab"}},
-            "com.docker.network.bridge.name is 'br-0123456789ab', not 'sandbox-public'",
-        ),
-        (
-            {"Options": {"com.docker.network.bridge.name": "sandbox-public"}},
-            "com.docker.network.bridge.enable_icc is None, not 'false'",
-        ),
-        ({"EnableIPv6": True}, "IPv6 is on"),
-    ],
-)
-async def test_ensure_network_refuses_an_existing_network_with_a_wrong_option(
-    inspection: dict[str, object], wrong: str
-) -> None:
-    networks = _fake_networks(**inspection)
-    networks.create.side_effect = DockerError(409, "network with name already exists")
-    fake = _fake_docker(networks=networks)
-
-    with pytest.raises(docker_exceptions.DockerTransportError) as caught:
-        await _api(fake).ensure_network("sandbox-public")
-
-    message = str(caught.value)
-    assert wrong in message
-    assert "Docker network 'sandbox-public' cannot hold hosts with public egress" in message
-
-
-@pytest.mark.parametrize(
-    "failure",
-    [
-        DockerError(500, "all predefined address pools have been fully subnetted"),
-        aiohttp.ClientConnectionError("daemon down"),
-    ],
-)
-async def test_ensure_network_translates_engine_errors_on_create(failure: Exception) -> None:
-    networks = _fake_networks()
-    networks.create.side_effect = failure
-    fake = _fake_docker(networks=networks)
-
-    with pytest.raises(docker_exceptions.DockerTransportError):
-        await _api(fake).ensure_network("sandbox-public")
-
-
-async def test_ensure_network_translates_engine_errors_on_inspect() -> None:
-    networks = _fake_networks()
-    networks.get.side_effect = DockerError(404, "network sandbox-public not found")
-    fake = _fake_docker(networks=networks)
-
-    with pytest.raises(docker_exceptions.DockerTransportError, match="not found"):
-        await _api(fake).ensure_network("sandbox-public")
-
-
-async def test_run_container_removes_the_container_a_missing_network_left_behind() -> None:
-    fake = _fake_docker()
-    fake.containers.run.side_effect = DockerContainerError(
-        404, "failed to set up container networking: network sandbox-public not found", "cid"
-    )
-
-    with pytest.raises(docker_exceptions.DockerNetworkNotFoundError):
-        await _api(fake).run_container(
-            name="sb-test",
-            image="sandbox:latest",
-            env={},
-            labels={},
-            ssh_host="127.0.0.1",
-            network="sandbox-public",
-        )
-
-    fake.containers.container.assert_called_once_with("sb-test")
-    fake.containers.container.return_value.delete.assert_awaited_once_with(force=True, v=True)

@@ -3,7 +3,6 @@ from typing import ClassVar, Self
 from core.settings import get_settings
 from providers import environment
 from providers.base import VMCreateResult, VMProvider
-from providers.capabilities import Egress
 from providers.exceptions import ProviderNotFoundError, ProviderTransportError
 from providers.ssh_keys import generate_ed25519_keypair
 
@@ -60,7 +59,6 @@ class HetznerProvider(VMProvider):
         disk_gb: int | None = None,
         cpu: int | None = None,
         memory_gb: int | None = None,
-        egress: Egress = Egress.ALL,
     ) -> VMCreateResult:
         # Always mint a per-VM key, on or off the tailnet: Hetzner servers
         # have a public IP and no firewall by default, and attaching a key both

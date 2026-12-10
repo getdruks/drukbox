@@ -9,7 +9,6 @@ from sqlalchemy_encrypted_field import EncryptedJsonField, SecretsMapping
 from uuid6 import uuid7
 
 from core.database import Base
-from providers.capabilities import Egress
 
 # Use JSONB on Postgres (indexable, binary storage); fall back to JSON
 # (TEXT-backed) on SQLite and other dialects so the OSS quickstart works
@@ -86,7 +85,6 @@ class Host(Base):
     # Per-request size in vCPUs and GB of memory. NULL leaves it to the provider.
     cpu: Mapped[int | None] = mapped_column(nullable=True, default=None)
     memory_gb: Mapped[int | None] = mapped_column(nullable=True, default=None)
-    egress: Mapped[str] = mapped_column(String(16), default=Egress.ALL.value)
     # Reachable SSH addresses. Both populated when Tailscale is enabled
     # (internal = MagicDNS name, external = provider-given address); only
     # external_ssh_host is populated when Tailscale is disabled. The

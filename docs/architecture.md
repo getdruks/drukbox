@@ -81,9 +81,6 @@ fields that only one provider uses. Optional features are capability mix-ins.
 Sizing is the exception: `instance_type`, `disk_gb`, `cpu`, and `memory_gb` are
 host fields, and the host service refuses with a 400 the ones a provider
 does not support.
-`egress` is a host field too: a browser and a coding sandbox on one provider
-need different reach. `create_vm` takes it, and `PublicEgressCapability` says
-which provider can run a `public` host.
 `TemplateCapability` refreshes base images and builds and deletes templates.
 
 `SecretInjectionCapability` is how a secret reaches a provider's boxes. A
@@ -234,8 +231,8 @@ When the base digest or setup script changes, the old
 template ages out after its last lease. Pool members
 are warmed with the provider's default image and size, so a request that
 customizes its host — `image`, `env`, `template`, `instance_type`,
-`disk_gb`, `cpu`, `memory_gb`, or a `public` `egress` — always provisions fresh
-instead of claiming a warm host.
+`disk_gb`, `cpu`, or `memory_gb` — always provisions fresh instead of claiming a
+warm host.
 
 ## Diagnostics
 

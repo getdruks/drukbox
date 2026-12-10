@@ -29,14 +29,6 @@ class DockerSettings(BaseSettings):
         default=IPv4Address("127.0.0.1"),
         description="Daemon host address where Docker publishes sshd and callers dial it.",
     )
-    public_egress_network: str | None = Field(
-        default=None,
-        max_length=15,
-        description=(
-            "Docker network of the hosts with public egress. Its bridge interface has the "
-            "same name, at most 15 characters, so firewall rules can name it."
-        ),
-    )
     bootstrap_ssh_timeout_seconds: float = Field(
         default=30.0,
         description="ssh-keyscan retry budget for a freshly-started sandbox container.",

@@ -166,24 +166,6 @@ Janitor and pool one-off containers using the Docker provider need the
 same socket mount and socket-GID supplemental group. `DOCKER_HOST` remains available when the daemon is remote or
 rootless instead of exposed through `/var/run/docker.sock`.
 
-### Hosts with public egress
-
-A host created with `egress: public` runs on one Docker network, named by
-`DOCKER_PUBLIC_EGRESS_NETWORK`. Every `public` host shares it. It is a bridge
-with no IPv6, its containers cannot reach each other, and its bridge interface
-has the network's name. Drukbox creates it before each
-`public` host, when it is missing: `docker network prune` removes it while no
-`public` host runs. Drukbox never removes it. A network of that name with
-another bridge interface name, with containers that reach each other, or with
-IPv6 fails every `public` host, and the error names the wrong option. Remove
-it, and drukbox creates it again.
-
-Drukbox writes no firewall rule. The operator's rules, which match the bridge
-interface by name, limit the network to public addresses. Without them a
-`public` host reaches what any container reaches. Other hosts stay on the
-default bridge and still reach the secrets proxy. A `public` host cannot, so a
-`public` request with `secrets` is refused with `400`.
-
 ## Local microVMs with Docker Sandboxes
 
 The `docker-sbx` provider runs each sandbox as a
@@ -735,7 +717,6 @@ Docker provider:
 | `DOCKER_SSH_HOST` | `127.0.0.1` | Daemon host address where Docker publishes sshd and callers dial it. |
 | `DOCKER_SSH_USERNAME` | `root` | In-container user callers SSH as. The entrypoint seeds its `authorized_keys`; a derived image adds the user. |
 | `DOCKER_BOOTSTRAP_SSH_TIMEOUT_SECONDS` | `30.0` | ssh-keyscan retry budget for a fresh container. |
-| `DOCKER_PUBLIC_EGRESS_NETWORK` | unset | Docker network of the hosts with `egress: public`, at most 15 characters. Unset, a `public` request is refused with `400`. See [Hosts with public egress](#hosts-with-public-egress). |
 
 Mount the local daemon socket
 with its supplemental group on Linux, or use `DOCKER_HOST` for a remote or

@@ -3,7 +3,7 @@ from typing import ClassVar, Self
 from core.settings import get_settings
 from providers import exceptions
 from providers.base import VMCreateResult, VMProvider
-from providers.capabilities import Egress, RecordStep, TemplateCapability
+from providers.capabilities import RecordStep, TemplateCapability
 from providers.docker.api import DockerAPI
 from providers.docker.exceptions import DockerProviderError
 from providers.docker.images import build_derived_image, remove_derived_image
@@ -66,7 +66,6 @@ class ExeProvider(VMProvider, TemplateCapability):
         disk_gb: int | None = None,
         cpu: int | None = None,
         memory_gb: int | None = None,
-        egress: Egress = Egress.ALL,
     ) -> VMCreateResult:
         # exe.dev assumes a public image. An image on the configured registry
         # host gets --registry-auth (see https://exe.dev/docs/private-image).

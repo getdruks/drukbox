@@ -1,23 +1,9 @@
 from collections.abc import Iterator
-from typing import cast
 
 import pytest
 
 from providers import registry as registry_module
 from providers.base import VMCreateResult, VMProvider
-from providers.capabilities import Egress
-from providers.docker.provider import DockerProvider
-
-
-@pytest.fixture
-def docker_provider() -> DockerProvider:
-    """The registry's docker provider, typed so a test can patch its settings."""
-    return cast(DockerProvider, registry_module.get_vm_provider("docker"))
-
-
-@pytest.fixture
-def public_egress_network(monkeypatch, docker_provider: DockerProvider) -> None:
-    monkeypatch.setattr(docker_provider.settings, "public_egress_network", "sandbox-public")
 
 
 class StubVMProvider(VMProvider):
@@ -54,7 +40,6 @@ class StubVMProvider(VMProvider):
         disk_gb: int | None = None,
         cpu: int | None = None,
         memory_gb: int | None = None,
-        egress: Egress = Egress.ALL,
     ) -> VMCreateResult:
         return VMCreateResult(provider_id=name, name=name, ssh_port=22, ssh_username="stub")
 
@@ -65,7 +50,7 @@ class StubVMProvider(VMProvider):
         return "stub ok"
 
     async def aclose(self) -> None:
-        return
+        return None
 
 
 @pytest.fixture

@@ -10,7 +10,6 @@ from host_secrets.placeholder import Placeholder
 from providers import capabilities
 from providers.aws.provider import AWSProvider
 from providers.base import VMCreateResult, VMProvider
-from providers.capabilities import Egress
 from providers.docker.provider import DockerProvider
 from providers.docker_sbx.provider import DockerSbxProvider
 from providers.environment import get_persist
@@ -52,7 +51,6 @@ class StubProvider(VMProvider):
         disk_gb: int | None = None,
         cpu: int | None = None,
         memory_gb: int | None = None,
-        egress: Egress = Egress.ALL,
     ) -> VMCreateResult:
         return VMCreateResult(provider_id=name, name=name, ssh_port=22, ssh_username="stub")
 

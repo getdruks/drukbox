@@ -4,7 +4,7 @@ import pytest
 
 from providers import registry as registry_module
 from providers.base import VMCreateResult, VMProvider
-from providers.capabilities import Egress, RecordStep, TemplateCapability
+from providers.capabilities import RecordStep, TemplateCapability
 from providers.docker.images import derive_image_name
 from providers.exceptions import ProviderError
 
@@ -45,7 +45,6 @@ class StubTemplateProvider(TemplateCapability, VMProvider):
         disk_gb: int | None = None,
         cpu: int | None = None,
         memory_gb: int | None = None,
-        egress: Egress = Egress.ALL,
     ) -> VMCreateResult:
         return VMCreateResult(provider_id=name, name=name, ssh_port=22, ssh_username="stub")
 
