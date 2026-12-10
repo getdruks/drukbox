@@ -7,6 +7,7 @@ import httpx
 from core.settings import get_settings
 from providers import environment
 from providers.base import VMCreateResult, VMProvider
+from providers.capabilities import Egress
 from providers.exceptions import ProviderNotFoundError, ProviderTransportError
 from providers.ssh_keys import generate_ed25519_keypair
 
@@ -68,6 +69,7 @@ class AWSProvider(VMProvider):
         disk_gb: int | None = None,
         cpu: int | None = None,
         memory_gb: int | None = None,
+        egress: Egress = Egress.ALL,
     ) -> VMCreateResult:
         if image.startswith("ami-"):
             ami_id = image

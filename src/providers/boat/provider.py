@@ -5,6 +5,7 @@ from typing import ClassVar, Self
 from core.settings import get_settings
 from providers import environment
 from providers.base import VMCreateResult, VMProvider
+from providers.capabilities import Egress
 from providers.exceptions import ProviderCommandError, ProviderTransportError
 from providers.ssh_keys import generate_ed25519_keypair
 
@@ -47,6 +48,7 @@ class BoatProvider(VMProvider):
         disk_gb: int | None = None,
         cpu: int | None = None,
         memory_gb: int | None = None,
+        egress: Egress = Egress.ALL,
     ) -> VMCreateResult:
         size = instance_type or self.settings.instance_type
         if size not in {"small", "default", "large"}:

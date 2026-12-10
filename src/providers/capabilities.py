@@ -2,6 +2,7 @@ import abc
 import base64
 import pathlib
 from collections.abc import Awaitable, Callable
+from enum import StrEnum
 from typing import ClassVar, TypeVar
 
 from cryptography import x509
@@ -107,6 +108,23 @@ class ProxyInjection(SecretInjectionCapability):
                 "SECRETS_PROXY_CA_FILE holds a private key. Name the public certificate only."
             )
         return certificate.public_bytes(Encoding.PEM)
+
+
+class Egress(StrEnum):
+    """Where a host's own connections may go."""
+
+    ALL = "all"
+    PUBLIC = "public"
+
+
+class PublicEgressCapability(abc.ABC):
+    """Runs a host with public egress on one network that the operator's
+    firewall rules limit to public addresses. Drukbox writes no firewall rule."""
+
+    @abc.abstractmethod
+    def check_public_egress(self) -> None:
+        """Raise ``CapabilityUnsupportedError`` when the provider is not set up
+        for public egress, so a request is refused before its host row exists."""
 
 
 class TemplateCapability(abc.ABC):

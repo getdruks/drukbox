@@ -2,17 +2,13 @@ import contextlib
 from typing import ClassVar, Self
 
 from core.settings import get_settings
+from providers import capabilities
+from providers import exceptions as provider_exceptions
 from providers.base import VMCreateResult, VMProvider
-from providers.capabilities import RecordStep, TemplateCapability
-from providers.exceptions import (
-    ProviderCommandError,
-    ProviderNotFoundError,
-    ProviderTransportError,
-)
 from providers.ssh_keys import generate_ed25519_keypair
 
 from .api import DockerAPI
-from .exceptions import DockerProviderError, DockerVMNotFoundError
+from .exceptions import DockerNetworkNotFoundError, DockerProviderError, DockerVMNotFoundError
 from .images import build_derived_image, remove_derived_image
 from .settings import DockerSettings
 
@@ -22,7 +18,9 @@ _ENV_KEYS_ENV = "DRUKBOX_ENV_KEYS"
 _RESERVED_ENV_KEYS = frozenset({_AUTHORIZED_KEY_ENV, _SSH_USER_ENV, _ENV_KEYS_ENV})
 
 
-class DockerProvider(VMProvider, TemplateCapability):
+class DockerProvider(
+    VMProvider, capabilities.TemplateCapability, capabilities.PublicEgressCapability
+):
     # Containers run a real sshd, published on DOCKER_SSH_HOST, so callers
     # get scp, sftp, and agent forwarding natively. The SSH gateway is for
     # providers without an sshd of their own.
@@ -53,6 +51,16 @@ class DockerProvider(VMProvider, TemplateCapability):
     def default_image(self) -> str:
         return self.settings.default_image
 
+    def check_public_egress(self) -> None:
+        self._public_egress_network()
+
+    def _public_egress_network(self) -> str:
+        if not self.settings.public_egress_network:
+            raise provider_exceptions.CapabilityUnsupportedError(
+                "a host with public egress needs DOCKER_PUBLIC_EGRESS_NETWORK"
+            )
+        return self.settings.public_egress_network
+
     @property
     def bootstrap_ssh_timeout_seconds(self) -> float:
         return self.settings.bootstrap_ssh_timeout_seconds
@@ -68,6 +76,7 @@ class DockerProvider(VMProvider, TemplateCapability):
         disk_gb: int | None = None,
         cpu: int | None = None,
         memory_gb: int | None = None,
+        egress: capabilities.Egress = capabilities.Egress.ALL,
     ) -> VMCreateResult:
         caller_env = env or {}
         # These names carry the per-VM public key, the SSH user, and the env-key
@@ -75,7 +84,7 @@ class DockerProvider(VMProvider, TemplateCapability):
         # the generated key (locking the caller out), seed another user, or
         # rewrite the manifest. Reject rather than let `**caller_env` silently win.
         if reserved := _RESERVED_ENV_KEYS.intersection(caller_env):
-            raise ProviderCommandError(
+            raise provider_exceptions.ProviderCommandError(
                 f"env keys reserved by the docker provider are not allowed: "
                 f"{', '.join(sorted(reserved))}"
             )
@@ -90,18 +99,33 @@ class DockerProvider(VMProvider, TemplateCapability):
             **caller_env,
         }
         labels = {"managed-by": self._service_label, "drukbox-host-name": name}
+        network = "default"
+        if egress == capabilities.Egress.PUBLIC:
+            network = self._public_egress_network()
 
-        try:
+        async def run() -> None:
+            if network != "default":
+                # docker network prune removes the network while no host with
+                # public egress runs.
+                await self.api.ensure_network(network)
             await self.api.run_container(
                 name=name,
                 image=image,
                 env=container_env,
                 labels=labels,
                 ssh_host=str(self.settings.ssh_host),
+                network=network,
                 registry_auth=get_settings().get_registry_auth(image),
             )
+
+        try:
+            try:
+                await run()
+            except DockerNetworkNotFoundError:
+                # A prune landed between ensure_network and run_container.
+                await run()
         except DockerProviderError as exc:
-            raise ProviderTransportError(str(exc)) from exc
+            raise provider_exceptions.ProviderTransportError(str(exc)) from exc
 
         try:
             ssh_port = await self.api.published_ssh_port(name)
@@ -112,7 +136,7 @@ class DockerProvider(VMProvider, TemplateCapability):
             # doesn't land.
             with contextlib.suppress(DockerProviderError):
                 await self.api.remove_container(name)
-            raise ProviderTransportError(str(exc)) from exc
+            raise provider_exceptions.ProviderTransportError(str(exc)) from exc
 
         return VMCreateResult(
             provider_id=name,
@@ -127,9 +151,11 @@ class DockerProvider(VMProvider, TemplateCapability):
         try:
             await self.api.remove_container(name)
         except DockerVMNotFoundError as exc:
-            raise ProviderNotFoundError(f"docker container '{name}' was not found") from exc
+            raise provider_exceptions.ProviderNotFoundError(
+                f"docker container '{name}' was not found"
+            ) from exc
         except DockerProviderError as exc:
-            raise ProviderTransportError(str(exc)) from exc
+            raise provider_exceptions.ProviderTransportError(str(exc)) from exc
 
     async def refresh_base_image(self, image: str) -> str:
         try:
@@ -137,7 +163,7 @@ class DockerProvider(VMProvider, TemplateCapability):
                 image, registry_auth=get_settings().get_registry_auth(image)
             )
         except DockerProviderError as exc:
-            raise ProviderTransportError(str(exc)) from exc
+            raise provider_exceptions.ProviderTransportError(str(exc)) from exc
 
     async def build_template_image(
         self,
@@ -145,7 +171,7 @@ class DockerProvider(VMProvider, TemplateCapability):
         base_image: str,
         setup_script: str,
         label: str,
-        record_step: RecordStep,
+        record_step: capabilities.RecordStep,
     ) -> str:
         return await build_derived_image(
             self.api,
