@@ -10,5 +10,9 @@ class DockerImageNotFoundError(DockerProviderError):
     """No image matched the lookup."""
 
 
+class DockerNetworkNotFoundError(DockerProviderError):
+    """The network a container was to join does not exist."""
+
+
 class DockerTransportError(DockerProviderError):
     """Invoking the docker CLI failed for transport reasons."""

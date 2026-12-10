@@ -5,18 +5,11 @@ import pytest
 from pydantic import SecretStr, ValidationError
 
 from core.settings import get_settings
-from providers.docker.exceptions import (
-    DockerImageNotFoundError,
-    DockerTransportError,
-    DockerVMNotFoundError,
-)
+from providers import exceptions as provider_exceptions
+from providers.capabilities import Egress
+from providers.docker import exceptions as docker_exceptions
 from providers.docker.provider import DockerProvider
 from providers.docker.settings import DockerSettings
-from providers.exceptions import (
-    ProviderCommandError,
-    ProviderNotFoundError,
-    ProviderTransportError,
-)
 
 
 def _settings(**overrides: Any) -> DockerSettings:
@@ -31,6 +24,7 @@ def _api_mock() -> MagicMock:
     api.build_image = MagicMock()
     api.remove_image = AsyncMock()
     api.server_version = AsyncMock(return_value="27.0.3")
+    api.ensure_network = AsyncMock()
     return api
 
 
@@ -114,7 +108,7 @@ async def test_create_vm_rejects_caller_env_that_collides_with_reserved_keys(key
     api = _api_mock()
     provider = DockerProvider(api, _settings())
 
-    with pytest.raises(ProviderCommandError, match="reserved"):
+    with pytest.raises(provider_exceptions.ProviderCommandError, match="reserved"):
         await provider.create_vm(name="sb-test", image="img", env={key: "attacker"})
     api.run_container.assert_not_called()
 
@@ -122,10 +116,10 @@ async def test_create_vm_rejects_caller_env_that_collides_with_reserved_keys(key
 @pytest.mark.asyncio
 async def test_create_vm_removes_container_when_port_lookup_fails():
     api = _api_mock()
-    api.published_ssh_port.side_effect = DockerTransportError("no port")
+    api.published_ssh_port.side_effect = docker_exceptions.DockerTransportError("no port")
     provider = DockerProvider(api, _settings())
 
-    with pytest.raises(ProviderTransportError):
+    with pytest.raises(provider_exceptions.ProviderTransportError):
         await provider.create_vm(name="sb-test", image="img", env={})
     api.remove_container.assert_awaited_once_with("sb-test")
 
@@ -133,14 +127,14 @@ async def test_create_vm_removes_container_when_port_lookup_fails():
 @pytest.mark.asyncio
 async def test_create_vm_port_lookup_error_survives_failed_cleanup():
     # If removing the half-started container also fails, the caller must still
-    # see the original ProviderTransportError, not the Docker-specific cleanup
+    # see the original provider_exceptions.ProviderTransportError, not the Docker-specific cleanup
     # exception leaking past the adapter boundary.
     api = _api_mock()
-    api.published_ssh_port.side_effect = DockerTransportError("no port")
-    api.remove_container.side_effect = DockerTransportError("cleanup failed")
+    api.published_ssh_port.side_effect = docker_exceptions.DockerTransportError("no port")
+    api.remove_container.side_effect = docker_exceptions.DockerTransportError("cleanup failed")
     provider = DockerProvider(api, _settings())
 
-    with pytest.raises(ProviderTransportError, match="no port"):
+    with pytest.raises(provider_exceptions.ProviderTransportError, match="no port"):
         await provider.create_vm(name="sb-test", image="img", env={})
     api.remove_container.assert_awaited_once_with("sb-test")
 
@@ -158,10 +152,12 @@ async def test_delete_vm_removes_container():
 @pytest.mark.asyncio
 async def test_delete_vm_raises_not_found_when_container_missing():
     api = _api_mock()
-    api.remove_container.side_effect = DockerVMNotFoundError("No such container: sb-test")
+    api.remove_container.side_effect = docker_exceptions.DockerVMNotFoundError(
+        "No such container: sb-test"
+    )
     provider = DockerProvider(api, _settings())
 
-    with pytest.raises(ProviderNotFoundError):
+    with pytest.raises(provider_exceptions.ProviderNotFoundError):
         await provider.delete_vm("sb-test")
 
 
@@ -184,10 +180,10 @@ async def test_build_template_image_builds_and_returns_the_derived_tag():
 @pytest.mark.asyncio
 async def test_build_template_image_translates_build_failure():
     api = _api_mock()
-    api.build_image.side_effect = DockerTransportError("build log tail")
+    api.build_image.side_effect = docker_exceptions.DockerTransportError("build log tail")
     provider = DockerProvider(api, _settings())
 
-    with pytest.raises(ProviderTransportError, match="build log tail"):
+    with pytest.raises(provider_exceptions.ProviderTransportError, match="build log tail"):
         await provider.build_template_image(
             base_image="sandbox:base",
             setup_script="apt-get update",
@@ -209,10 +205,10 @@ async def test_delete_template_image_removes_the_local_image():
 @pytest.mark.asyncio
 async def test_delete_template_image_translates_a_missing_image():
     api = _api_mock()
-    api.remove_image.side_effect = DockerImageNotFoundError("No such image")
+    api.remove_image.side_effect = docker_exceptions.DockerImageNotFoundError("No such image")
     provider = DockerProvider(api, _settings())
 
-    with pytest.raises(ProviderNotFoundError, match="was not found"):
+    with pytest.raises(provider_exceptions.ProviderNotFoundError, match="was not found"):
         await provider.delete_template_image("drukbox-template:missing")
 
 
@@ -227,3 +223,87 @@ async def test_diagnose_returns_server_version():
 def test_default_image_reads_from_settings():
     provider = DockerProvider(_api_mock(), _settings(default_image="my/sandbox:v2"))
     assert provider.default_image == "my/sandbox:v2"
+
+
+@pytest.mark.asyncio
+async def test_create_vm_keeps_a_host_on_the_default_network():
+    api = _api_mock()
+    provider = DockerProvider(api, _settings(public_egress_network="sandbox-public"))
+
+    await provider.create_vm(name="sb-test", image="drukbox/sandbox:latest", env={})
+
+    assert api.run_container.await_args.kwargs["network"] == "default"
+    api.ensure_network.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_create_vm_makes_sure_of_the_public_network_before_it_runs_the_host():
+    api = _api_mock()
+    provider = DockerProvider(api, _settings(public_egress_network="sandbox-public"))
+
+    await provider.create_vm(
+        name="sb-test", image="drukbox/sandbox:latest", env={}, egress=Egress.PUBLIC
+    )
+
+    api.ensure_network.assert_awaited_once_with("sandbox-public")
+    assert api.run_container.await_args.kwargs["network"] == "sandbox-public"
+
+
+@pytest.mark.asyncio
+async def test_create_vm_refuses_public_egress_without_a_public_network():
+    api = _api_mock()
+    provider = DockerProvider(api, _settings(public_egress_network=None))
+
+    with pytest.raises(
+        provider_exceptions.CapabilityUnsupportedError, match="DOCKER_PUBLIC_EGRESS_NETWORK"
+    ):
+        await provider.create_vm(
+            name="sb-test", image="drukbox/sandbox:latest", env={}, egress=Egress.PUBLIC
+        )
+
+    api.run_container.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_create_vm_fails_public_egress_when_the_network_cannot_be_made():
+    api = _api_mock()
+    api.ensure_network.side_effect = docker_exceptions.DockerTransportError("daemon down")
+    provider = DockerProvider(api, _settings(public_egress_network="sandbox-public"))
+
+    with pytest.raises(provider_exceptions.ProviderTransportError, match="daemon down"):
+        await provider.create_vm(
+            name="sb-test", image="drukbox/sandbox:latest", env={}, egress=Egress.PUBLIC
+        )
+
+    api.run_container.assert_not_awaited()
+
+
+def test_settings_reject_a_public_network_too_long_to_name_a_bridge():
+    with pytest.raises(ValidationError):
+        _settings(public_egress_network="sandbox-public-x")
+
+
+@pytest.mark.asyncio
+async def test_create_vm_makes_the_network_again_when_a_prune_removed_it():
+    api = _api_mock()
+    api.run_container.side_effect = [
+        docker_exceptions.DockerNetworkNotFoundError("network not found"),
+        "cid",
+    ]
+    provider = DockerProvider(api, _settings(public_egress_network="sandbox-public"))
+
+    await provider.create_vm(
+        name="sb-test", image="drukbox/sandbox:latest", env={}, egress=Egress.PUBLIC
+    )
+
+    assert api.ensure_network.await_count == 2
+    assert api.run_container.await_count == 2
+
+
+def test_check_public_egress_refuses_without_a_public_network():
+    provider = DockerProvider(_api_mock(), _settings(public_egress_network=None))
+
+    with pytest.raises(
+        provider_exceptions.CapabilityUnsupportedError, match="DOCKER_PUBLIC_EGRESS_NETWORK"
+    ):
+        provider.check_public_egress()

@@ -12,6 +12,7 @@ from hosts.exceptions import HostCapacityError, ProvisioningFailedError
 from hosts.models import Host, HostStatus
 from hosts.pool import _MAX_CONSECUTIVE_CREATE_FAILURES, maintain_pool
 from hosts.service import HostService, utc_now
+from providers.capabilities import Egress
 from providers.exceptions import ProviderTransportError
 from providers.exe.settings import ExeSettings
 
@@ -322,6 +323,32 @@ async def test_create_host_skips_pool_when_given_a_cpu_and_memory_size(
     assert not result.claimed_at
     assert (result.cpu, result.memory_gb) == (8, 16)
     mocked_provision.assert_awaited_once()
+
+
+@pytest.fixture
+def docker_pool_settings(monkeypatch):
+    monkeypatch.setenv("POOL_SIZES", '{"docker": 1}')
+    monkeypatch.delenv("POOL_SIZE", raising=False)
+    get_settings.cache_clear()
+    yield get_settings()
+    get_settings.cache_clear()
+
+
+@pytest.mark.usefixtures("public_egress_network")
+async def test_create_host_skips_pool_when_egress_is_public(docker_pool_settings, monkeypatch):
+    # Pool hosts run on the default network.
+    pool_host = await _seed_pool_host(name="sb-pool-docker", provider="docker")
+    monkeypatch.setattr("hosts.service.HostService.provision", AsyncMock())
+
+    async with async_session_factory() as session:
+        service = HostService(session, settings=docker_pool_settings)
+        result = await service.get_or_create_host(
+            env={}, image=None, provider="docker", egress=Egress.PUBLIC
+        )
+
+    assert result.id != pool_host.id
+    assert result.egress == "public"
+    assert not result.claimed_at
 
 
 async def test_create_host_skips_pool_when_sized(multi_pool_settings, monkeypatch, stub_provider):
