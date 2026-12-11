@@ -2,8 +2,8 @@ class HetznerProviderError(RuntimeError):
     """Base error for the Hetzner provider."""
 
 
-class HetznerVMNotFoundError(HetznerProviderError):
-    """No server matched the lookup."""
+class HetznerNotFoundError(HetznerProviderError):
+    """The Hetzner API has no such resource."""
 
 
 class HetznerTransportError(HetznerProviderError):

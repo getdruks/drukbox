@@ -16,9 +16,10 @@ logger = logging.getLogger(__name__)
 async def reap_templates() -> None:
     settings = get_settings()
 
-    # Abandoned builds become failed in one guarded UPDATE — the WHERE is
-    # the race guard, like the pool claim. This is the only exit for a
-    # build whose process died; the failed-retention sweep deletes it later.
+    # Builds with no step within the timeout become failed in one guarded
+    # UPDATE — the WHERE is the race guard, like the pool claim. This is the
+    # only exit for a build whose process died; the failed-retention sweep
+    # deletes it later.
     async with async_session_factory() as session:
         result = await session.execute(
             update(Template)
@@ -29,8 +30,7 @@ async def reap_templates() -> None:
             .values(
                 status=TemplateStatus.FAILED.value,
                 last_error=(
-                    "build abandoned: exceeded the "
-                    f"{settings.template_build_timeout}-second build timeout"
+                    f"build abandoned: no build step in {settings.template_build_timeout} seconds"
                 ),
                 updated_at=utc_now(),
             )

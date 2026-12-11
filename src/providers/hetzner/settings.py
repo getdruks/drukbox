@@ -40,7 +40,10 @@ class HetznerSettings(BaseSettings):
     )
     ssh_username: str = Field(
         default="root",
-        description="In-VM user callers SSH as. Hetzner cloud images default to root.",
+        description=(
+            "In-VM user callers SSH as. A user other than root gets the host's key "
+            "and passwordless sudo."
+        ),
     )
     tailnet: bool = Field(
         default=False,

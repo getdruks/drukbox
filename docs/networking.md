@@ -27,6 +27,13 @@ discovers the device by hostname (one shared poller serves all
 concurrent provisions), stores the device ID, and ssh-keyscans over
 the tailnet path.
 
+The bootstrap that joins the tailnet installs Tailscale from
+`https://tailscale.com/install.sh`, stable track, when the image lacks
+it. It downloads and runs the installer without `HTTPS_PROXY`, since
+the secrets proxy it names may be a tailnet address that the box
+reaches only after it joins. A template built for a provider on the
+tailnet already has Tailscale, so its hosts skip the install.
+
 On AWS a host on the tailnet has no public surface at all: no keypair
 is imported, no security group is managed, and no public IP is
 attached — authentication and reachability are tailnet ACLs plus
