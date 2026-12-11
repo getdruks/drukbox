@@ -117,6 +117,8 @@ class TemplateService:
             async def record_step(step: str) -> None:
                 # Setup script output can carry NUL, which a Postgres text column refuses.
                 template.build_step = step.replace("\x00", "")
+                # The janitor fails a build only once its steps stop coming.
+                template.updated_at = utc_now()
                 await session.commit()
 
             try:
