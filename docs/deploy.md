@@ -450,8 +450,12 @@ placeholder for the real credential on the way out. Two pieces run this:
   metadata address. It can reach the private networks that
   `SECRETS_PROXY_PRIVATE_NETWORKS` names, as comma-separated CIDRs such as
   `10.20.0.0/16`. The list is empty by default. Loopback stays refused,
-  because the exchange listens there. It makes its CA on first start and
-  keeps it in a volume.
+  because the exchange listens there. A route in `SECRETS_PROXY_ROUTES`
+  serves one path of a name from a loopback address, such as
+  `druks.internal/mcp=127.0.0.1:8001`, comma-separated. A box sends HTTPS to
+  `https://druks.internal/mcp`. The proxy swaps its placeholder and forwards
+  the request over plain HTTP to `127.0.0.1:8001`. Any other path of the name
+  gets `404`. It makes its CA on first start and keeps it in a volume.
 - **The exchange process** runs as `python -m secrets_exchange` from this
   image. The proxy asks it which hosts to terminate, and, for a request with
   a placeholder, for the header the upstream reads and the real credential.

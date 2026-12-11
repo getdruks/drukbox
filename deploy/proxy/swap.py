@@ -6,6 +6,10 @@ TLS is terminated for hosts with a registered secret only. A loopback,
 private, link-local, or metadata destination is refused, for HTTP and CONNECT,
 unless private_networks names its network. Loopback stays refused: the
 exchange listens there.
+
+A route serves one path of a name from a loopback address, over plain HTTP. The
+sandbox still speaks HTTPS to the proxy, so its placeholder is swapped, and the
+credential never leaves the proxy's host.
 """
 
 import asyncio
@@ -18,6 +22,7 @@ import os
 import socket
 import time
 import urllib.parse
+from typing import NamedTuple
 
 from mitmproxy import ctx, http, tls
 from mitmproxy.proxy import server_hooks
@@ -35,6 +40,30 @@ _PLACEHOLDER_PREFIX = "drk."
 
 Address = ipaddress.IPv4Address | ipaddress.IPv6Address
 Network = ipaddress.IPv4Network | ipaddress.IPv6Network
+
+
+class Route(NamedTuple):
+    path: str
+    upstream: tuple[str, int]
+
+    def serves(self, path: str) -> bool:
+        """The path or one below it. A dot segment never counts: the upstream could
+        resolve it to a path outside."""
+        path = urllib.parse.unquote(urllib.parse.urlsplit(path).path)
+        if {".", ".."} & set(path.split("/")):
+            return False
+        return path == self.path or path.startswith(f"{self.path}/")
+
+
+def parse_routes(value: str) -> dict[str, Route]:
+    """``druks.internal/mcp=127.0.0.1:8001``, comma-separated: one path per name."""
+    routes: dict[str, Route] = {}
+    for entry in filter(None, map(str.strip, value.split(","))):
+        source, _, upstream = entry.partition("=")
+        name, slash, path = source.partition("/")
+        host, _, port = upstream.rpartition(":")
+        routes[name.lower()] = Route(f"{slash}{path}".rstrip("/"), (host, int(port)))
+    return routes
 
 
 class Refused(Exception):
@@ -100,6 +129,7 @@ class Swap:
     def __init__(self) -> None:
         self.exchange: Exchange
         self.private_networks: list[Network] = []
+        self.routes: dict[str, Route] = {}
         self._upstreams: set[str] = set()
         self._upstreams_at = float("-inf")
         self._upstreams_known = False
@@ -117,6 +147,12 @@ class Swap:
             os.environ.get("SECRETS_PROXY_PRIVATE_NETWORKS", ""),
             "Private networks the proxy can reach, as comma-separated CIDRs.",
         )
+        loader.add_option(
+            "routes",
+            str,
+            os.environ.get("SECRETS_PROXY_ROUTES", ""),
+            "Names served from a loopback address, as comma-separated name/path=host:port.",
+        )
 
     def configure(self, updated: set[str]) -> None:
         if "exchange_url" in updated:
@@ -127,6 +163,8 @@ class Swap:
                 for cidr in map(str.strip, ctx.options.private_networks.split(","))
                 if cidr
             ]
+        if "routes" in updated:
+            self.routes = parse_routes(ctx.options.routes)
 
     async def upstreams(self) -> set[str]:
         """While the exchange gives no answer, the last list stands."""
@@ -157,6 +195,8 @@ class Swap:
         )
 
     async def http_connect(self, flow: http.HTTPFlow) -> None:
+        if flow.request.host in self.routes:
+            return
         addresses = await self.resolve(flow.request.host)
         if not self.can_reach(addresses):
             flow.response = http.Response.make(403, b"destination refused\n")
@@ -164,11 +204,15 @@ class Swap:
     async def server_connect(self, data: server_hooks.ServerConnectionHookData) -> None:
         """Pin every connection, a blind tunnel included, to the address checked.
         The name stays in the SNI."""
+        host, port = data.server.address
+        if route := self.routes.get(host):
+            data.server.address = route.upstream
+            data.server.sni = data.server.sni or host
+            return
         await self.upstreams()
         if not self._upstreams_known:
             data.server.error = "the exchange has not answered yet"
             return
-        host, port = data.server.address
         addresses = await self.resolve(host)
         if not self.can_reach(addresses):
             data.server.error = "destination refused"
@@ -183,6 +227,10 @@ class Swap:
     async def tls_clienthello(self, data: tls.ClientHelloData) -> None:
         server = data.context.server
         host = server.sni or server.address[0]
+        if host in self.routes:
+            # The upstream speaks plain HTTP. mitmproxy would open TLS to it first.
+            server.tls = False
+            return
         intercepted = host in await self.upstreams()
         data.ignore_connection = not intercepted
         if intercepted:
@@ -190,11 +238,13 @@ class Swap:
             server.sni = host
 
     async def requestheaders(self, flow: http.HTTPFlow) -> None:
-        if flow.request.scheme != "https":
-            addresses = await self.resolve(flow.request.host)
-            if not self.can_reach(addresses):
-                flow.response = http.Response.make(403, b"destination refused\n")
-        else:
+        # A routed request came through a tunnel to the route's name. The request
+        # carries the pinned upstream, so the name comes from the connection.
+        tunnel_host = flow.server_conn.sni or ""
+        route = self.routes.get(tunnel_host)
+        if route and not route.serves(flow.request.path):
+            flow.response = http.Response.make(404, b"not found\n")
+        elif route or flow.request.scheme == "https":
             found = [
                 (name, placeholder)
                 for name, value in flow.request.headers.items(multi=True)
@@ -202,6 +252,17 @@ class Swap:
             ]
             if found:
                 await self.swap(flow, found)
+        else:
+            addresses = await self.resolve(flow.request.host)
+            if not self.can_reach(addresses):
+                flow.response = http.Response.make(403, b"destination refused\n")
+        if route and not flow.response:
+            # A new connection to the name is pinned again in server_connect. The
+            # upstream gets the client's Host, not the pinned address.
+            host_header = flow.request.host_header
+            flow.request.scheme = "http"
+            flow.request.host = tunnel_host
+            flow.request.host_header = host_header
         flow.request.stream = not flow.response
 
     async def swap(self, flow: http.HTTPFlow, found: list[tuple[str, str]]) -> None:

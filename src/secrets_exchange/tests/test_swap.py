@@ -688,6 +688,152 @@ async def test_plain_http_is_never_swapped_and_private_destinations_are_refused(
     assert exchange.asked == []
 
 
+ROUTE = "druks.internal/mcp=127.0.0.1:8001"
+
+
+def _routed(swap: ModuleType, exchange: FakeExchange) -> Any:
+    addon = _swap(swap, exchange)
+    addon.routes = swap.parse_routes(ROUTE)
+    return addon
+
+
+def _routed_flow(path: str, headers: dict[str, str]) -> Any:
+    """A request in a tunnel to a route's name: the request carries the pinned
+    upstream, and the tunnel is plain on the server side."""
+    return SimpleNamespace(
+        request=SimpleNamespace(
+            scheme="http",
+            host="127.0.0.1",
+            port=8001,
+            path=path,
+            host_header="druks.internal",
+            headers=Headers(*headers.items()),
+            stream=False,
+        ),
+        server_conn=SimpleNamespace(sni="druks.internal"),
+        response=None,
+    )
+
+
+def test_the_routes_option_is_read_as_comma_separated_name_path_and_upstream(
+    swap: ModuleType,
+) -> None:
+    swap.ctx.options.routes = " druks.internal/mcp/=127.0.0.1:8001, Other.internal/=127.0.0.2:90 ,"
+    addon = swap.Swap()
+
+    addon.configure({"routes"})
+
+    assert addon.routes == {
+        "druks.internal": swap.Route("/mcp", ("127.0.0.1", 8001)),
+        "other.internal": swap.Route("", ("127.0.0.2", 90)),
+    }
+
+
+@pytest.mark.parametrize(
+    ("path", "served"),
+    [
+        ("/mcp", True),
+        ("/mcp/", True),
+        ("/mcp/session?id=1", True),
+        ("/mcp?x=/api", True),
+        ("/mcpx", False),
+        ("/api/accounts", False),
+        ("/", False),
+        ("/mcp/../api/accounts", False),
+        ("/mcp/%2e%2e/api/accounts", False),
+        ("/mcp/./x", False),
+    ],
+)
+def test_a_route_serves_its_path_and_the_paths_below_it(
+    swap: ModuleType, path: str, served: bool
+) -> None:
+    assert swap.Route("/mcp", ("127.0.0.1", 8001)).serves(path) is served
+
+
+async def test_a_connect_to_a_route_passes_without_a_lookup(swap: ModuleType) -> None:
+    addon = _routed(swap, FakeExchange(swap, set(), {}))
+    flow = SimpleNamespace(request=SimpleNamespace(host="druks.internal"), response=None)
+
+    await addon.http_connect(flow)
+
+    assert not flow.response
+    addon.resolve.assert_not_awaited()
+
+
+async def test_a_route_connection_is_pinned_to_its_upstream_and_keeps_the_name(
+    swap: ModuleType,
+) -> None:
+    exchange = FakeExchange(swap, set(), {})
+    exchange.unavailable = True
+    addon = _routed(swap, exchange)
+    data = _server("druks.internal")
+
+    await addon.server_connect(data)
+
+    assert not data.server.error
+    assert data.server.address == ("127.0.0.1", 8001)
+    assert data.server.sni == "druks.internal"
+
+
+async def test_tls_is_terminated_for_a_route_and_the_upstream_stays_plain(
+    swap: ModuleType,
+) -> None:
+    exchange = FakeExchange(swap, set(), {})
+    addon = _routed(swap, exchange)
+    hello = SimpleNamespace(
+        context=SimpleNamespace(
+            server=SimpleNamespace(address=("127.0.0.1", 8001), sni="druks.internal", tls=True)
+        ),
+        ignore_connection=False,
+    )
+
+    await addon.tls_clienthello(hello)
+
+    assert hello.ignore_connection is False
+    assert hello.context.server.tls is False
+    assert exchange.upstreams_calls == 0
+
+
+async def test_a_routed_request_is_swapped_and_sent_plain_to_the_name(swap: ModuleType) -> None:
+    exchange = FakeExchange(
+        swap,
+        {"druks.internal"},
+        {(PLACEHOLDER, "druks.internal"): ("Authorization", "Bearer drk_pat_real")},
+    )
+    addon = _routed(swap, exchange)
+    flow = _routed_flow("/mcp", {"Authorization": f"Bearer {PLACEHOLDER}"})
+
+    await addon.requestheaders(flow)
+
+    assert not flow.response
+    assert flow.request.headers == {"Authorization": "Bearer drk_pat_real"}
+    assert (flow.request.scheme, flow.request.host) == ("http", "druks.internal")
+    assert flow.request.host_header == "druks.internal"
+    assert flow.request.stream is True
+
+
+async def test_a_routed_request_outside_the_path_answers_404_unsent(swap: ModuleType) -> None:
+    exchange = FakeExchange(swap, {"druks.internal"}, {})
+    addon = _routed(swap, exchange)
+    flow = _routed_flow("/api/accounts", {"Authorization": f"Bearer {PLACEHOLDER}"})
+
+    await addon.requestheaders(flow)
+
+    assert flow.response.status_code == 404
+    assert flow.request.stream is False
+    assert flow.request.host == "127.0.0.1"
+    assert exchange.asked == []
+
+
+async def test_plain_http_to_a_route_name_is_refused(swap: ModuleType) -> None:
+    addon = _routed(swap, FakeExchange(swap, set(), {}))
+    flow = _flow("http", "druks.internal", {})
+
+    await addon.requestheaders(flow)
+
+    assert flow.response.status_code == 403
+
+
 def test_responses_stream(swap: ModuleType) -> None:
     flow = SimpleNamespace(response=SimpleNamespace(stream=False))
 

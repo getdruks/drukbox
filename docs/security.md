@@ -108,7 +108,11 @@ Plain HTTP is forwarded unchanged. The proxy refuses a loopback, private,
 link-local, or metadata destination, so a box cannot reach the exchange or the
 API through it. It logs no credential. The proxy can reach the private networks
 that `SECRETS_PROXY_PRIVATE_NETWORKS` names. Loopback stays refused inside a
-named network, so a box cannot reach the exchange.
+named network, so a box cannot reach the exchange. A route in
+`SECRETS_PROXY_ROUTES` is the one way to loopback: HTTPS to the route's name
+reaches the one loopback address and path it names. A path with a dot segment
+is refused, so a request cannot leave the path. The box speaks HTTPS to the
+proxy, and the real credential travels only on the proxy's host.
 
 The real value is encrypted in the database. It passes through the exchange
 and the proxy for one request, and the exchange keeps an issuer's value in
