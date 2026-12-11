@@ -172,7 +172,10 @@ plain text, which git prints to its user.
 A destination that resolves to a loopback, private, link-local, or metadata
 address is refused, so a sandbox cannot reach the exchange or the API through
 the proxy. The proxy can reach the private networks that
-`SECRETS_PROXY_PRIVATE_NETWORKS` names.
+`SECRETS_PROXY_PRIVATE_NETWORKS` names. A route in `SECRETS_PROXY_ROUTES`
+serves one path of a name from a loopback address. The proxy terminates TLS
+for the name, swaps the placeholder, and sends the request over plain HTTP to
+that address.
 Every connection goes to the address the proxy checked, and the
 upstream certificate is checked against the CONNECT host. A request whose
 `Host` differs from the CONNECT host is refused. On docker-sbx the sandbox gets only the placeholder. Drukbox puts
