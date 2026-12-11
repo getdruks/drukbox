@@ -124,7 +124,10 @@ class Settings(BaseSettings):
         gt=0,
         validation_alias="TEMPLATE_BUILD_TIMEOUT",
         description=(
-            "Max age in seconds of an unfinished template build before the janitor marks it failed."
+            "Seconds an unfinished template build may go without a build step"
+            " before the janitor marks it failed. It must exceed a provider's longest"
+            " silent step, such as a Hetzner power-off or snapshot, which each wait up"
+            " to 30 minutes, or the janitor can fail a build mid-snapshot."
         ),
     )
     template_failed_retention: int = Field(
