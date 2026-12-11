@@ -16,18 +16,18 @@ from pydantic import (
 from host_secrets import catalog
 from host_secrets.schemas import SECRET_NAME_PATTERN, SecretEntry
 from providers import environment
+from providers.capabilities import Egress
 
 RESERVED_HOST_ENV_KEYS = frozenset({"TAILSCALE_AUTHKEY"})
 _ENV_KEY_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 
 def _expires_at_must_be_future_and_tz_aware(expires_at: datetime | None) -> datetime | None:
-    if not expires_at:
-        return
-    if not expires_at.tzinfo:
-        raise ValueError("expires_at must include a timezone offset")
-    if expires_at <= datetime.now(UTC):
-        raise ValueError("expires_at must be in the future")
+    if expires_at:
+        if not expires_at.tzinfo:
+            raise ValueError("expires_at must include a timezone offset")
+        if expires_at <= datetime.now(UTC):
+            raise ValueError("expires_at must be in the future")
     return expires_at
 
 
@@ -74,6 +74,14 @@ class HostCreate(BaseModel):
         default=None,
         ge=1,
         description="Memory in GB. Omit to use the provider's default size.",
+    )
+    egress: Egress = Field(
+        default=Egress.ALL,
+        description=(
+            "`public`: the host reaches public addresses only, once the operator's firewall "
+            "rules are in place. Only the docker provider offers it, and such a host "
+            "cannot hold `secrets`."
+        ),
     )
 
     @field_validator("image", "instance_type")
@@ -141,6 +149,7 @@ class HostOut(BaseModel):
     image: str
     instance_type: str | None
     disk_gb: int | None
+    egress: Egress
     external_ssh_host: str
     external_ssh_port: int
     ssh_username: str

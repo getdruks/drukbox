@@ -28,6 +28,7 @@ from networking.tailscale import (
 )
 from providers import exceptions as provider_exceptions
 from providers.base import VMProvider
+from providers.capabilities import Egress, PublicEgressCapability, resolve_capability
 from providers.environment import get_persist
 from providers.registry import get_provider_names, get_vm_provider
 from providers.setup_script import TAILSCALE_INSTALL
@@ -103,6 +104,7 @@ class HostService:
         disk_gb: int | None = None,
         cpu: int | None = None,
         memory_gb: int | None = None,
+        egress: Egress = Egress.ALL,
     ) -> Host:
         if provider:
             registered = get_provider_names()
@@ -133,7 +135,15 @@ class HostService:
         # uncustomized request can claim one.
         requested_provider = provider or self.settings.default_host_provider
         customized = (
-            env or secrets or image or template or instance_type or disk_gb or cpu or memory_gb
+            env
+            or secrets
+            or image
+            or template
+            or instance_type
+            or disk_gb
+            or cpu
+            or memory_gb
+            or egress == Egress.PUBLIC
         )
         if not customized and self.settings.get_pool_targets().get(requested_provider):
             host = await self._try_claim_pool_host(
@@ -156,6 +166,7 @@ class HostService:
                 disk_gb=disk_gb,
                 cpu=cpu,
                 memory_gb=memory_gb,
+                egress=egress,
             )
 
         if idempotency_key and not await self._record_idempotency_key(idempotency_key, host):
@@ -250,6 +261,7 @@ class HostService:
         disk_gb: int | None = None,
         cpu: int | None = None,
         memory_gb: int | None = None,
+        egress: Egress = Egress.ALL,
         pool_member: bool = False,
     ) -> Host:
         # The pool maintainer calls this, not get_or_create_host, so a top-up
@@ -271,6 +283,15 @@ class HostService:
             raise provider_exceptions.UnsupportedSizingError(
                 f"provider {vm.name!r} does not support a per-request memory_gb"
             )
+        if egress == Egress.PUBLIC:
+            resolve_capability(vm, PublicEgressCapability).check_public_egress()
+            if secrets:
+                # The box dials the secrets proxy at a private address, which
+                # the firewall rules of a host with public egress block.
+                raise provider_exceptions.CapabilityUnsupportedError(
+                    "a host with public egress cannot hold secrets: "
+                    "it cannot reach the secrets proxy"
+                )
         proxy = self.settings.secrets_proxy_url and self.settings.secrets_proxy_ca_file
         if secrets and not vm.secrets.needs_value and not proxy:
             raise SecretsProxyNotConfiguredError(
@@ -308,6 +329,7 @@ class HostService:
             disk_gb=disk_gb,
             cpu=cpu,
             memory_gb=memory_gb,
+            egress=egress.value,
             status=HostStatus.PROVISIONING.value,
             created_at=now,
             updated_at=now,
@@ -590,6 +612,7 @@ class HostService:
                 disk_gb=host.disk_gb,
                 cpu=host.cpu,
                 memory_gb=host.memory_gb,
+                egress=Egress(host.egress),
             )
         except provider_exceptions.ProviderError as exc:
             await self.mark_failed(host, exc)

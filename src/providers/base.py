@@ -5,7 +5,7 @@ from typing import ClassVar, NamedTuple, Self
 
 import asyncssh
 
-from providers.capabilities import ProxyInjection, SecretInjectionCapability
+from providers.capabilities import Egress, ProxyInjection, SecretInjectionCapability
 from providers.exceptions import ProviderTransportError
 
 
@@ -109,6 +109,7 @@ class VMProvider(abc.ABC):
         disk_gb: int | None = None,
         cpu: int | None = None,
         memory_gb: int | None = None,
+        egress: Egress = Egress.ALL,
     ) -> VMCreateResult: ...
 
     @abc.abstractmethod

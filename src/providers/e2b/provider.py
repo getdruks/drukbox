@@ -4,6 +4,7 @@ from typing import ClassVar, Self
 from core.settings import get_settings
 from providers import environment
 from providers.base import VMCreateResult, VMProvider
+from providers.capabilities import Egress
 
 from .api import E2BAPI
 from .settings import E2BSettings
@@ -45,6 +46,7 @@ class E2BProvider(VMProvider):
         disk_gb: int | None = None,
         cpu: int | None = None,
         memory_gb: int | None = None,
+        egress: Egress = Egress.ALL,
     ) -> VMCreateResult:
         sandbox = await self.api.create_sandbox(name, image=image, label=self.service_label)
         await self.api.bootstrap(sandbox, environment.get_cloud_init(setup_script or "", env))

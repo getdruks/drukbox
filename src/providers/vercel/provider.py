@@ -4,6 +4,7 @@ from typing import ClassVar, Self
 from core.settings import get_settings
 from providers import environment
 from providers.base import VMCreateResult, VMProvider
+from providers.capabilities import Egress
 
 from .api import VercelAPI
 from .settings import VercelSettings
@@ -46,6 +47,7 @@ class VercelProvider(VMProvider):
         disk_gb: int | None = None,
         cpu: int | None = None,
         memory_gb: int | None = None,
+        egress: Egress = Egress.ALL,
     ) -> VMCreateResult:
         session_id = await self.api.create_sandbox(
             name, image=image, vcpus=cpu or self.settings.vcpus, label=self.service_label
