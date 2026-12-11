@@ -3,7 +3,6 @@
 import uuid
 from unittest.mock import AsyncMock
 
-import pytest
 from sqlalchemy import func, select
 
 from core.database import async_session_factory
@@ -18,7 +17,6 @@ async def _host_count() -> int:
         return await session.scalar(select(func.count()).select_from(Host)) or 0
 
 
-@pytest.mark.usefixtures("public_egress_network")
 async def test_create_host_records_public_egress_and_returns_it(client, monkeypatch):
     monkeypatch.setattr("hosts.service.HostService.provision", AsyncMock())
 
@@ -49,23 +47,6 @@ async def test_create_host_refuses_public_egress_on_a_provider_without_it(client
     assert await _host_count() == 0
 
 
-async def test_create_host_refuses_public_egress_without_a_public_network(
-    client, monkeypatch, docker_provider
-):
-    monkeypatch.setattr(docker_provider.settings, "public_egress_network", None)
-
-    response = await client.post(
-        "/hosts",
-        headers={"Authorization": "Bearer service-token"},
-        json={"provider": "docker", "egress": "public"},
-    )
-
-    assert response.status_code == 400
-    assert "DOCKER_PUBLIC_EGRESS_NETWORK" in response.json()["detail"]
-    assert await _host_count() == 0
-
-
-@pytest.mark.usefixtures("public_egress_network")
 async def test_create_host_refuses_secrets_with_public_egress(client):
     response = await client.post(
         "/hosts",
@@ -92,7 +73,6 @@ async def test_create_host_rejects_an_unknown_egress(client):
     assert response.status_code == 422
 
 
-@pytest.mark.usefixtures("public_egress_network")
 async def test_provision_hands_the_egress_of_the_row_to_the_provider(
     no_tailscale_settings, monkeypatch
 ):

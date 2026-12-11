@@ -78,9 +78,8 @@ class HostCreate(BaseModel):
     egress: Egress = Field(
         default=Egress.ALL,
         description=(
-            "`public`: the host reaches public addresses only, once the operator's firewall "
-            "rules are in place. Only the docker provider offers it, and such a host "
-            "cannot hold `secrets`."
+            "`public`: the host reaches public addresses only. Only the docker provider "
+            "offers it, and such a host cannot hold `secrets`."
         ),
     )
 

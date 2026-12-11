@@ -168,21 +168,22 @@ rootless instead of exposed through `/var/run/docker.sock`.
 
 ### Hosts with public egress
 
-A host created with `egress: public` runs on one Docker network, named by
-`DOCKER_PUBLIC_EGRESS_NETWORK`. Every `public` host shares it. It is a bridge
-with no IPv6, its containers cannot reach each other, and its bridge interface
-has the network's name. Drukbox creates it before each
-`public` host, when it is missing: `docker network prune` removes it while no
-`public` host runs. Drukbox never removes it. A network of that name with
-another bridge interface name, with containers that reach each other, or with
-IPv6 fails every `public` host, and the error names the wrong option. Remove
-it, and drukbox creates it again.
+A host created with `egress: public` reaches public addresses only. It runs on
+the default network, like every other host. Right after the container starts,
+drukbox runs one privileged exec in it, as root. The exec loads an nftables
+table into the container's own network. The table refuses every private IPv4
+address and all IPv6. It lets through loopback, DNS, and the replies to
+connections that come in, such as the caller's SSH.
 
-Drukbox writes no firewall rule. The operator's rules, which match the bridge
-interface by name, limit the network to public addresses. Without them a
-`public` host reaches what any container reaches. Other hosts stay on the
-default bridge and still reach the secrets proxy. A `public` host cannot, so a
-`public` request with `secrets` is refused with `400`.
+The container runs without `NET_RAW` and without `NET_ADMIN`. So root in the
+container cannot list the table, change it, or send a packet past it. The table
+ends with the container. When the exec fails, drukbox removes the container and
+the host goes to `error`. The image of a `public` host needs `nft`.
+
+`DOCKER_PUBLIC_EGRESS_ALLOW` names one private address that a `public` host may
+reach, as `ip:port`, for example `172.17.0.1:8080`. A `public` host cannot
+reach the secrets proxy, so a `public` request with `secrets` is refused with
+`400`.
 
 ## Local microVMs with Docker Sandboxes
 
@@ -739,7 +740,7 @@ Docker provider:
 | `DOCKER_SSH_HOST` | `127.0.0.1` | Daemon host address where Docker publishes sshd and callers dial it. |
 | `DOCKER_SSH_USERNAME` | `root` | In-container user callers SSH as. The entrypoint seeds its `authorized_keys`; a derived image adds the user. |
 | `DOCKER_BOOTSTRAP_SSH_TIMEOUT_SECONDS` | `30.0` | ssh-keyscan retry budget for a fresh container. |
-| `DOCKER_PUBLIC_EGRESS_NETWORK` | unset | Docker network of the hosts with `egress: public`, at most 15 characters. Unset, a `public` request is refused with `400`. See [Hosts with public egress](#hosts-with-public-egress). |
+| `DOCKER_PUBLIC_EGRESS_ALLOW` | empty | The one private address that a host with `egress: public` may reach, as `ip:port`. An IPv4 address, not a host name. See [Hosts with public egress](#hosts-with-public-egress). |
 
 Mount the local daemon socket
 with its supplemental group on Linux, or use `DOCKER_HOST` for a remote or

@@ -117,14 +117,9 @@ class Egress(StrEnum):
     PUBLIC = "public"
 
 
-class PublicEgressCapability(abc.ABC):
-    """Runs a host with public egress on one network that the operator's
-    firewall rules limit to public addresses. Drukbox writes no firewall rule."""
-
-    @abc.abstractmethod
-    def check_public_egress(self) -> None:
-        """Raise ``CapabilityUnsupportedError`` when the provider is not set up
-        for public egress, so a request is refused before its host row exists."""
+class PublicEgressCapability:
+    """Runs a host with public egress: the provider writes rules in the host's own
+    network that refuse every private address, and the host cannot change them."""
 
 
 class TemplateCapability(abc.ABC):

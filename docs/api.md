@@ -48,13 +48,11 @@ request with no size gets the provider's default size. A sized request never
 claims a warm host.
 
 `POST /hosts` takes `egress`: `all`, the default, or `public`. A `public`
-host reaches public addresses only, once the operator's firewall rules are in
-place. The docker provider alone offers it, and only with
-`DOCKER_PUBLIC_EGRESS_NETWORK` set. Otherwise the answer is `400` before any
-host or VM exists. A `public` request with `secrets` is refused with `400` as
-well: the secrets proxy listens on a private address. A `public` request never
-claims a warm host. The response carries `egress`, so a caller can confirm
-what it got. See
+host reaches public addresses only. The docker provider alone offers it. For
+another provider the answer is `400` before any host or VM exists. A `public`
+request with `secrets` is refused with `400` as well: the secrets proxy
+listens on a private address. A `public` request never claims a warm host. The
+response carries `egress`, so a caller can confirm what it got. See
 [Hosts with public egress](deploy.md#hosts-with-public-egress).
 
 `POST /hosts` returns `503` with `CAPACITY` and `Retry-After` when the

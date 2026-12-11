@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import aiohttp
 import pytest
-from aiodocker import DockerContainerError, DockerError
+from aiodocker import DockerError
 
 from providers.docker import exceptions as docker_exceptions
 from providers.docker.api import DockerAPI
@@ -258,7 +258,7 @@ async def test_aclose_closes_the_client_once_created() -> None:
     fake.close.assert_awaited_once_with()
 
 
-async def test_run_container_puts_the_container_on_its_network() -> None:
+async def test_run_container_drops_the_named_capabilities() -> None:
     fake = _fake_docker()
 
     await _api(fake).run_container(
@@ -267,126 +267,29 @@ async def test_run_container_puts_the_container_on_its_network() -> None:
         env={},
         labels={},
         ssh_host="127.0.0.1",
-        network="sandbox-public",
+        dropped_capabilities=("NET_RAW",),
     )
 
     config = fake.containers.run.await_args.args[0]
-    assert config["HostConfig"]["NetworkMode"] == "sandbox-public"
+    assert config["HostConfig"]["CapDrop"] == ["NET_RAW"]
 
 
-_GOOD_OPTIONS = {
-    "com.docker.network.bridge.name": "sandbox-public",
-    "com.docker.network.bridge.enable_icc": "false",
-}
-
-
-def _fake_networks(**inspection: object) -> SimpleNamespace:
-    network = SimpleNamespace(
-        show=AsyncMock(
-            return_value={"Name": "sandbox-public", "EnableIPv6": False, "Options": _GOOD_OPTIONS}
-            | inspection
-        )
+async def test_load_nftables_ruleset_raises_with_the_output_of_a_failed_nft() -> None:
+    stream = SimpleNamespace(
+        read_out=AsyncMock(side_effect=[SimpleNamespace(data=b"sh: nft: not found\n"), None])
     )
-    return SimpleNamespace(create=AsyncMock(), get=AsyncMock(return_value=network))
-
-
-async def test_ensure_network_creates_an_isolated_bridge_named_like_the_network() -> None:
-    networks = _fake_networks()
-    fake = _fake_docker(networks=networks)
-
-    await _api(fake).ensure_network("sandbox-public")
-
-    networks.create.assert_awaited_once_with(
-        {
-            "Name": "sandbox-public",
-            "CheckDuplicate": True,
-            "Driver": "bridge",
-            "EnableIPv6": False,
-            "Options": _GOOD_OPTIONS,
-        }
-    )
-    networks.get.assert_awaited_once_with("sandbox-public")
-
-
-async def test_ensure_network_uses_an_existing_network_with_the_right_options() -> None:
-    networks = _fake_networks()
-    networks.create.side_effect = DockerError(409, "network with name already exists")
-    fake = _fake_docker(networks=networks)
-
-    await _api(fake).ensure_network("sandbox-public")
-
-    networks.get.assert_awaited_once_with("sandbox-public")
-
-
-@pytest.mark.parametrize(
-    ("inspection", "wrong"),
-    [
-        (
-            {"Options": _GOOD_OPTIONS | {"com.docker.network.bridge.name": "br-0123456789ab"}},
-            "com.docker.network.bridge.name is 'br-0123456789ab', not 'sandbox-public'",
-        ),
-        (
-            {"Options": {"com.docker.network.bridge.name": "sandbox-public"}},
-            "com.docker.network.bridge.enable_icc is None, not 'false'",
-        ),
-        ({"EnableIPv6": True}, "IPv6 is on"),
-    ],
-)
-async def test_ensure_network_refuses_an_existing_network_with_a_wrong_option(
-    inspection: dict[str, object], wrong: str
-) -> None:
-    networks = _fake_networks(**inspection)
-    networks.create.side_effect = DockerError(409, "network with name already exists")
-    fake = _fake_docker(networks=networks)
-
-    with pytest.raises(docker_exceptions.DockerTransportError) as caught:
-        await _api(fake).ensure_network("sandbox-public")
-
-    message = str(caught.value)
-    assert wrong in message
-    assert "Docker network 'sandbox-public' cannot hold hosts with public egress" in message
-
-
-@pytest.mark.parametrize(
-    "failure",
-    [
-        DockerError(500, "all predefined address pools have been fully subnetted"),
-        aiohttp.ClientConnectionError("daemon down"),
-    ],
-)
-async def test_ensure_network_translates_engine_errors_on_create(failure: Exception) -> None:
-    networks = _fake_networks()
-    networks.create.side_effect = failure
-    fake = _fake_docker(networks=networks)
-
-    with pytest.raises(docker_exceptions.DockerTransportError):
-        await _api(fake).ensure_network("sandbox-public")
-
-
-async def test_ensure_network_translates_engine_errors_on_inspect() -> None:
-    networks = _fake_networks()
-    networks.get.side_effect = DockerError(404, "network sandbox-public not found")
-    fake = _fake_docker(networks=networks)
-
-    with pytest.raises(docker_exceptions.DockerTransportError, match="not found"):
-        await _api(fake).ensure_network("sandbox-public")
-
-
-async def test_run_container_removes_the_container_a_missing_network_left_behind() -> None:
+    nft = MagicMock(inspect=AsyncMock(return_value={"ExitCode": 127}))
+    nft.start.return_value.__aenter__.return_value = stream
     fake = _fake_docker()
-    fake.containers.run.side_effect = DockerContainerError(
-        404, "failed to set up container networking: network sandbox-public not found", "cid"
+    container = fake.containers.container.return_value
+    container.exec = AsyncMock(return_value=nft)
+
+    with pytest.raises(docker_exceptions.DockerTransportError, match="nft: not found"):
+        await _api(fake).load_nftables_ruleset("sb-test", "table inet drukbox_egress {}")
+
+    container.exec.assert_awaited_once_with(
+        ["sh", "-c", 'printf "%s" "$DRUKBOX_NFTABLES_RULESET" | nft -f -'],
+        privileged=True,
+        user="root",
+        environment={"DRUKBOX_NFTABLES_RULESET": "table inet drukbox_egress {}"},
     )
-
-    with pytest.raises(docker_exceptions.DockerNetworkNotFoundError):
-        await _api(fake).run_container(
-            name="sb-test",
-            image="sandbox:latest",
-            env={},
-            labels={},
-            ssh_host="127.0.0.1",
-            network="sandbox-public",
-        )
-
-    fake.containers.container.assert_called_once_with("sb-test")
-    fake.containers.container.return_value.delete.assert_awaited_once_with(force=True, v=True)

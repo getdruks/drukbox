@@ -29,12 +29,11 @@ class DockerSettings(BaseSettings):
         default=IPv4Address("127.0.0.1"),
         description="Daemon host address where Docker publishes sshd and callers dial it.",
     )
-    public_egress_network: str | None = Field(
-        default=None,
-        max_length=15,
+    public_egress_allow: str = Field(
+        default="",
         description=(
-            "Docker network of the hosts with public egress. Its bridge interface has the "
-            "same name, at most 15 characters, so firewall rules can name it."
+            "The one private address that a host with public egress may reach, as "
+            "ip:port, such as 172.17.0.1:8080. Empty means none."
         ),
     )
     bootstrap_ssh_timeout_seconds: float = Field(
@@ -48,3 +47,20 @@ class DockerSettings(BaseSettings):
         if address.is_unspecified:
             raise ValueError("DOCKER_SSH_HOST must be an address callers can dial, not 0.0.0.0")
         return address
+
+    @field_validator("public_egress_allow")
+    @classmethod
+    def require_an_address_and_a_port(cls, allow: str) -> str:
+        if allow:
+            address, _, port = allow.rpartition(":")
+            # An nftables rule takes an address, so a host name is refused.
+            try:
+                IPv4Address(address)
+            except ValueError as exc:
+                raise ValueError(
+                    "DOCKER_PUBLIC_EGRESS_ALLOW must be an IPv4 address and a port, "
+                    "such as 172.17.0.1:8080"
+                ) from exc
+            if not (port.isascii() and port.isdigit() and 0 < int(port) < 65536):
+                raise ValueError("DOCKER_PUBLIC_EGRESS_ALLOW must end in a port from 1 to 65535")
+        return allow

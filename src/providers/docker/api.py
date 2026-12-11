@@ -49,7 +49,7 @@ class DockerAPI:
         env: dict[str, str],
         labels: dict[str, str],
         ssh_host: str,
-        network: str = "default",
+        dropped_capabilities: tuple[str, ...] = (),
         registry_auth: dict[str, str] | None = None,
     ) -> str:
         config = {
@@ -59,7 +59,7 @@ class DockerAPI:
             "ExposedPorts": {"22/tcp": {}},
             "HostConfig": {
                 "PortBindings": {"22/tcp": [{"HostIp": ssh_host, "HostPort": ""}]},
-                "NetworkMode": network,
+                "CapDrop": list(dropped_capabilities),
             },
         }
         try:
@@ -67,62 +67,36 @@ class DockerAPI:
             container = await self._get_client().containers.run(
                 config, name=name, auth=registry_auth
             )
-        except aiodocker.DockerError as exc:
-            # The engine looks the network up when it starts the container, so a
-            # prune leaves the created container behind and answers
-            # "network <name> not found".
-            if exc.status == 404 and f"network {network} not found" in exc.message:
-                if isinstance(exc, aiodocker.DockerContainerError):
-                    await self.remove_container(name)
-                raise exceptions.DockerNetworkNotFoundError(_detail(exc)) from exc
-            raise exceptions.DockerTransportError(_detail(exc)) from exc
-        except aiohttp.ClientError as exc:
+        except (aiodocker.DockerError, aiohttp.ClientError) as exc:
             raise exceptions.DockerTransportError(_detail(exc)) from exc
         return container.id
 
-    async def ensure_network(self, name: str) -> None:
-        """A bridge with no IPv6 whose containers cannot reach each other. Its
-        interface carries the network's name, so host firewall rules can name it.
-        A network of that name with other options is refused: the rules would miss it."""
-        options = {
-            "com.docker.network.bridge.name": name,
-            "com.docker.network.bridge.enable_icc": "false",
-        }
-        client = self._get_client()
+    async def load_nftables_ruleset(self, name: str, ruleset: str) -> None:
+        """Load the ruleset into the container's own network. The exec is
+        privileged, so it can write the rules when the container's processes
+        cannot."""
         try:
-            # CheckDuplicate makes an engine older than 25 answer 409 for an
-            # existing name too; newer engines always do and ignore it.
-            await client.networks.create(
-                {
-                    "Name": name,
-                    "CheckDuplicate": True,
-                    "Driver": "bridge",
-                    "EnableIPv6": False,
-                    "Options": options,
-                }
+            nft = await (
+                self._get_client()
+                .containers.container(name)
+                .exec(
+                    ["sh", "-c", 'printf "%s" "$DRUKBOX_NFTABLES_RULESET" | nft -f -'],
+                    privileged=True,
+                    user="root",
+                    environment={"DRUKBOX_NFTABLES_RULESET": ruleset},
+                )
             )
-        except aiodocker.DockerError as exc:
-            # 409: a network of that name exists.
-            if exc.status != 409:
-                raise exceptions.DockerTransportError(_detail(exc)) from exc
-        except aiohttp.ClientError as exc:
-            raise exceptions.DockerTransportError(str(exc)) from exc
-        try:
-            network = await (await client.networks.get(name)).show()
+            output = b""
+            async with nft.start() as stream:
+                while message := await stream.read_out():
+                    output += message.data
+            exit_code = (await nft.inspect())["ExitCode"]
         except (aiodocker.DockerError, aiohttp.ClientError) as exc:
             raise exceptions.DockerTransportError(_detail(exc)) from exc
-        found = network.get("Options") or {}
-        wrong = [
-            f"{key} is {found.get(key)!r}, not {value!r}"
-            for key, value in options.items()
-            if found.get(key) != value
-        ]
-        if network.get("EnableIPv6"):
-            wrong.append("IPv6 is on")
-        if wrong:
+        if exit_code != 0:
             raise exceptions.DockerTransportError(
-                f"Docker network {name!r} cannot hold hosts with public egress: "
-                f"{'; '.join(wrong)}. Remove it, and drukbox creates it again."
+                f"nft could not load the ruleset into container {name!r}: "
+                f"{output.decode(errors='replace').strip()}"
             )
 
     async def published_ssh_port(self, name: str) -> int:

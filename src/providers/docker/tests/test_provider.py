@@ -24,7 +24,7 @@ def _api_mock() -> MagicMock:
     api.build_image = MagicMock()
     api.remove_image = AsyncMock()
     api.server_version = AsyncMock(return_value="27.0.3")
-    api.ensure_network = AsyncMock()
+    api.load_nftables_ruleset = AsyncMock()
     return api
 
 
@@ -226,84 +226,62 @@ def test_default_image_reads_from_settings():
 
 
 @pytest.mark.asyncio
-async def test_create_vm_keeps_a_host_on_the_default_network():
+async def test_create_vm_writes_no_rules_for_a_host_with_all_egress():
     api = _api_mock()
-    provider = DockerProvider(api, _settings(public_egress_network="sandbox-public"))
+    provider = DockerProvider(api, _settings())
 
     await provider.create_vm(name="sb-test", image="drukbox/sandbox:latest", env={})
 
-    assert api.run_container.await_args.kwargs["network"] == "default"
-    api.ensure_network.assert_not_awaited()
+    assert api.run_container.await_args.kwargs["dropped_capabilities"] == ()
+    api.load_nftables_ruleset.assert_not_awaited()
 
 
 @pytest.mark.asyncio
-async def test_create_vm_makes_sure_of_the_public_network_before_it_runs_the_host():
+async def test_create_vm_keeps_a_public_host_to_public_addresses():
     api = _api_mock()
-    provider = DockerProvider(api, _settings(public_egress_network="sandbox-public"))
+    provider = DockerProvider(api, _settings())
 
     await provider.create_vm(
         name="sb-test", image="drukbox/sandbox:latest", env={}, egress=Egress.PUBLIC
     )
 
-    api.ensure_network.assert_awaited_once_with("sandbox-public")
-    assert api.run_container.await_args.kwargs["network"] == "sandbox-public"
+    assert api.run_container.await_args.kwargs["dropped_capabilities"] == ("NET_RAW",)
+    name, ruleset = api.load_nftables_ruleset.await_args.args
+    assert name == "sb-test"
+    assert "table inet drukbox_egress" in ruleset
+    assert "tcp dport" not in ruleset
 
 
 @pytest.mark.asyncio
-async def test_create_vm_refuses_public_egress_without_a_public_network():
+async def test_create_vm_lets_a_public_host_reach_the_allowed_address():
     api = _api_mock()
-    provider = DockerProvider(api, _settings(public_egress_network=None))
+    provider = DockerProvider(api, _settings(public_egress_allow="172.17.0.1:8080"))
 
-    with pytest.raises(
-        provider_exceptions.CapabilityUnsupportedError, match="DOCKER_PUBLIC_EGRESS_NETWORK"
-    ):
-        await provider.create_vm(
-            name="sb-test", image="drukbox/sandbox:latest", env={}, egress=Egress.PUBLIC
-        )
+    await provider.create_vm(
+        name="sb-test", image="drukbox/sandbox:latest", env={}, egress=Egress.PUBLIC
+    )
 
-    api.run_container.assert_not_awaited()
+    _, ruleset = api.load_nftables_ruleset.await_args.args
+    assert "ip daddr 172.17.0.1 tcp dport 8080 accept" in ruleset
 
 
 @pytest.mark.asyncio
-async def test_create_vm_fails_public_egress_when_the_network_cannot_be_made():
+async def test_create_vm_removes_a_public_host_whose_rules_did_not_load():
     api = _api_mock()
-    api.ensure_network.side_effect = docker_exceptions.DockerTransportError("daemon down")
-    provider = DockerProvider(api, _settings(public_egress_network="sandbox-public"))
+    api.load_nftables_ruleset.side_effect = docker_exceptions.DockerTransportError("nft: not found")
+    provider = DockerProvider(api, _settings())
 
-    with pytest.raises(provider_exceptions.ProviderTransportError, match="daemon down"):
+    with pytest.raises(provider_exceptions.ProviderTransportError, match="nft: not found"):
         await provider.create_vm(
             name="sb-test", image="drukbox/sandbox:latest", env={}, egress=Egress.PUBLIC
         )
+    api.remove_container.assert_awaited_once_with("sb-test")
 
-    api.run_container.assert_not_awaited()
 
-
-def test_settings_reject_a_public_network_too_long_to_name_a_bridge():
+@pytest.mark.parametrize(
+    "allow",
+    ["proxy.internal:8080", "172.17.0.1", "172.17.0.1:0", "172.17.0.1:http", "[::1]:8080"],
+)
+def test_settings_reject_a_public_egress_allow_that_is_not_an_address_and_a_port(allow: str):
     with pytest.raises(ValidationError):
-        _settings(public_egress_network="sandbox-public-x")
-
-
-@pytest.mark.asyncio
-async def test_create_vm_makes_the_network_again_when_a_prune_removed_it():
-    api = _api_mock()
-    api.run_container.side_effect = [
-        docker_exceptions.DockerNetworkNotFoundError("network not found"),
-        "cid",
-    ]
-    provider = DockerProvider(api, _settings(public_egress_network="sandbox-public"))
-
-    await provider.create_vm(
-        name="sb-test", image="drukbox/sandbox:latest", env={}, egress=Egress.PUBLIC
-    )
-
-    assert api.ensure_network.await_count == 2
-    assert api.run_container.await_count == 2
-
-
-def test_check_public_egress_refuses_without_a_public_network():
-    provider = DockerProvider(_api_mock(), _settings(public_egress_network=None))
-
-    with pytest.raises(
-        provider_exceptions.CapabilityUnsupportedError, match="DOCKER_PUBLIC_EGRESS_NETWORK"
-    ):
-        provider.check_public_egress()
+        _settings(public_egress_allow=allow)

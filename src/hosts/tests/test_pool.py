@@ -334,9 +334,8 @@ def docker_pool_settings(monkeypatch):
     get_settings.cache_clear()
 
 
-@pytest.mark.usefixtures("public_egress_network")
 async def test_create_host_skips_pool_when_egress_is_public(docker_pool_settings, monkeypatch):
-    # Pool hosts run on the default network.
+    # A pool host has no egress rules.
     pool_host = await _seed_pool_host(name="sb-pool-docker", provider="docker")
     monkeypatch.setattr("hosts.service.HostService.provision", AsyncMock())
 

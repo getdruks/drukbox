@@ -279,10 +279,10 @@ class HostService:
                 f"provider {vm.name!r} does not support a per-request memory_gb"
             )
         if egress == Egress.PUBLIC:
-            resolve_capability(vm, PublicEgressCapability).check_public_egress()
+            resolve_capability(vm, PublicEgressCapability)
             if secrets:
                 # The box dials the secrets proxy at a private address, which
-                # the firewall rules of a host with public egress block.
+                # the rules of a host with public egress refuse.
                 raise provider_exceptions.CapabilityUnsupportedError(
                     "a host with public egress cannot hold secrets: "
                     "it cannot reach the secrets proxy"

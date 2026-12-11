@@ -1,23 +1,10 @@
 from collections.abc import Iterator
-from typing import cast
 
 import pytest
 
 from providers import registry as registry_module
 from providers.base import VMCreateResult, VMProvider
 from providers.capabilities import Egress
-from providers.docker.provider import DockerProvider
-
-
-@pytest.fixture
-def docker_provider() -> DockerProvider:
-    """The registry's docker provider, typed so a test can patch its settings."""
-    return cast(DockerProvider, registry_module.get_vm_provider("docker"))
-
-
-@pytest.fixture
-def public_egress_network(monkeypatch, docker_provider: DockerProvider) -> None:
-    monkeypatch.setattr(docker_provider.settings, "public_egress_network", "sandbox-public")
 
 
 class StubVMProvider(VMProvider):
