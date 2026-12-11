@@ -15,25 +15,25 @@ async def set_up_builder(
     *,
     host: str,
     private_key: str,
+    host_key: str,
     setup_script: str,
     record_step: RecordStep,
     connect_timeout_seconds: float,
     tailnet: bool,
 ) -> None:
-    """Run ``setup_script`` as root on a template builder, after Tailscale for a
-    ``tailnet`` template, and leave its disk ready for a snapshot."""
+    """Run ``setup_script`` as root on a template builder that serves the
+    ``host_key`` public key, after Tailscale for a ``tailnet`` template, and
+    leave its disk ready for a snapshot."""
     deadline = time.monotonic() + connect_timeout_seconds
     # sshd and the key cloud-init installs come up a little after the server runs.
     while True:
         try:
-            # A fresh builder's host key is unknown until it boots, so the first
-            # connection trusts it, as ssh-keyscan does for a host. Hetzner's
-            # system images have no user but root.
+            # Hetzner's system images have no user but root.
             connection = await asyncssh.connect(
                 host,
                 username="root",
                 client_keys=[asyncssh.import_private_key(private_key)],
-                known_hosts=None,
+                known_hosts=([asyncssh.import_public_key(host_key)], [], []),
                 config=None,
                 agent_path=None,
             )
@@ -64,5 +64,9 @@ async def set_up_builder(
             await run_setup_script(
                 connection, setup_script=setup_script, record_step=record_step, sudo=False
             )
+            # Defence in depth: on a new instance cloud-init's default ssh_deletekeys
+            # already replaces the builder's host keys, and this covers an image or
+            # setup script that turns that off. It syncs before the hard power-off.
+            await connection.run("rm -f /etc/ssh/ssh_host_* && sync", check=True)
     except (OSError, asyncssh.Error) as exc:
         raise ProviderTransportError(f"SSH to template builder {host} failed: {exc}") from exc

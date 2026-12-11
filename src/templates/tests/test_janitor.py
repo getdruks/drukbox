@@ -1,5 +1,6 @@
 import hashlib
 from datetime import timedelta
+from typing import Any
 from unittest.mock import AsyncMock
 
 from uuid6 import uuid7
@@ -7,6 +8,7 @@ from uuid6 import uuid7
 from core.database import async_session_factory
 from core.settings import get_settings
 from hosts.service import utc_now
+from providers.capabilities import RecordStep
 from providers.exceptions import ProviderNotFoundError, ProviderTransportError
 from templates.janitor import reap_templates
 from templates.models import Template, TemplateStatus
@@ -37,7 +39,7 @@ async def _create_template(
         last_error="",
         created_at=now - age,
         updated_at=now - age,
-        last_used_at=now - last_used_age if last_used_age is not None else None,
+        last_used_at=now - last_used_age if last_used_age else None,
     )
     async with async_session_factory() as session:
         session.add(template)
@@ -70,11 +72,44 @@ async def test_janitor_marks_only_abandoned_builds_failed(template_provider):
     assert abandoned
     assert abandoned.status == TemplateStatus.FAILED.value
     assert abandoned.last_error == (
-        f"build abandoned: exceeded the {settings.template_build_timeout}-second build timeout"
+        f"build abandoned: no build step in {settings.template_build_timeout} seconds"
     )
     assert fresh
     assert fresh.status == TemplateStatus.BUILDING.value
     assert fresh.last_error == ""
+
+
+async def test_janitor_fails_a_quiet_build_but_not_one_whose_steps_keep_coming(
+    template_provider, monkeypatch
+):
+    age = timedelta(seconds=get_settings().template_build_timeout + 1)
+    busy = await _create_template(
+        provider=template_provider.name, status=TemplateStatus.BUILDING, age=age, name="busy"
+    )
+    quiet = await _create_template(
+        provider=template_provider.name, status=TemplateStatus.BUILDING, age=age, name="quiet"
+    )
+    statuses_mid_build: dict[str, str] = {}
+
+    async def build_template_image(*, record_step: RecordStep, **kwargs: Any) -> str:
+        await record_step("creating snapshot")
+        await reap_templates()
+        async with async_session_factory() as session:
+            for template in (busy, quiet):
+                statuses_mid_build[template.label] = (
+                    await session.get_one(Template, template.id)
+                ).status
+        return "stub:built"
+
+    monkeypatch.setattr(template_provider, "build_template_image", build_template_image)
+
+    async with async_session_factory() as session:
+        await TemplateService(session).build(busy.id)
+
+    assert statuses_mid_build == {
+        "busy": TemplateStatus.BUILDING.value,
+        "quiet": TemplateStatus.FAILED.value,
+    }
 
 
 async def test_janitor_reaps_only_failed_templates_past_retention(template_provider):
@@ -95,8 +130,8 @@ async def test_janitor_reaps_only_failed_templates_past_retention(template_provi
     await reap_templates()
 
     async with async_session_factory() as session:
-        assert await session.get(Template, expired.id) is None
-        assert await session.get(Template, recent.id) is not None
+        assert not await session.get(Template, expired.id)
+        assert await session.get(Template, recent.id)
 
 
 async def test_janitor_reaps_unused_templates_by_last_use(template_provider):
@@ -134,9 +169,9 @@ async def test_janitor_reaps_unused_templates_by_last_use(template_provider):
         "stub-template:never-used",
     }
     async with async_session_factory() as session:
-        assert await session.get(Template, never_used.id) is None
-        assert await session.get(Template, used_long_ago.id) is None
-        assert await session.get(Template, recently_used.id) is not None
+        assert not await session.get(Template, never_used.id)
+        assert not await session.get(Template, used_long_ago.id)
+        assert await session.get(Template, recently_used.id)
 
 
 async def test_delete_spares_template_used_after_candidate_selection(template_provider):
@@ -161,7 +196,7 @@ async def test_delete_spares_template_used_after_candidate_selection(template_pr
     assert not deleted
     assert template_provider.deleted == []
     async with async_session_factory() as session:
-        assert await session.get(Template, template.id) is not None
+        assert await session.get(Template, template.id)
 
 
 async def test_janitor_removes_row_when_provider_artifact_is_already_gone(template_provider):
@@ -178,7 +213,7 @@ async def test_janitor_removes_row_when_provider_artifact_is_already_gone(templa
     await reap_templates()
 
     async with async_session_factory() as session:
-        assert await session.get(Template, template.id) is None
+        assert not await session.get(Template, template.id)
 
 
 async def test_janitor_keeps_transport_failure_and_continues(template_provider, monkeypatch):
@@ -205,5 +240,5 @@ async def test_janitor_keeps_transport_failure_and_continues(template_provider, 
     assert delete_template_image.await_args_list[0].args == ("stub-template:failed-delete",)
     assert delete_template_image.await_args_list[1].args == ("stub-template:next-candidate",)
     async with async_session_factory() as session:
-        assert await session.get(Template, failed_delete.id) is not None
-        assert await session.get(Template, next_candidate.id) is None
+        assert await session.get(Template, failed_delete.id)
+        assert not await session.get(Template, next_candidate.id)

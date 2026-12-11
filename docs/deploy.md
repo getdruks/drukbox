@@ -621,7 +621,7 @@ Core, optional:
 | `REGISTRY_USERNAME` | — | Registry user for private image pulls and template pushes. |
 | `REGISTRY_PASSWORD` | — | Registry password or token. |
 | `TEMPLATE_REPOSITORY` | — | Repository path on `REGISTRY_HOST` for template images, with no tag or digest. |
-| `TEMPLATE_BUILD_TIMEOUT` | `3600` | Max age in seconds of an unfinished template build before the janitor marks it failed. |
+| `TEMPLATE_BUILD_TIMEOUT` | `3600` | Seconds an unfinished template build may go without a build step before the janitor marks it failed. It must exceed a provider's longest silent step, such as a Hetzner power-off or snapshot, which each wait up to 30 minutes, or the janitor can fail a build mid-snapshot. |
 | `TEMPLATE_FAILED_RETENTION` | `86400` | Seconds that failed template records and diagnostics remain before the janitor deletes them. |
 | `TEMPLATE_UNUSED_TTL` | `1209600` | Seconds that an available template remains after its last use, or creation when never used. |
 | `LEASE_DEFAULT_TTL` | `86400` | Lease TTL in seconds for hosts created without an explicit `expires_at`, and the extension applied by an empty `POST /hosts/{id}/renew`. An explicit `expires_at: null` at create time opts out of expiry entirely. |
@@ -727,9 +727,12 @@ hosts skip the install.
 A Hetzner template is a server snapshot. `POST /templates` resolves the
 base image name, such as `ubuntu-24.04`, to the id of its build for the
 `HETZNER_SERVER_TYPE` architecture. The build boots a builder server of
-that type with its own key, waits for cloud-init, removes root's
-`authorized_keys`, and runs the setup script as root over SSH from a file
-with no stdin. It then powers the builder off, snapshots it with the
+that type with its own key and an SSH host key that Drukbox makes and
+cloud-init installs, so the connection is pinned to it. It waits for
+cloud-init, removes root's `authorized_keys`, and runs the setup script as
+root over SSH from a file with no stdin. It then removes the SSH host keys,
+so that each host from the snapshot makes its own at first boot, powers the
+builder off, snapshots it with the
 `managed-by` label, and deletes the builder and its key, after a failure
 or after `TEMPLATE_BUILD_TIMEOUT` too. The builder joins no tailnet and
 gets no secrets, so the snapshot holds neither. Hetzner bills each builder

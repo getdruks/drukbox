@@ -22,6 +22,7 @@ from providers.hetzner.exceptions import HetznerNotFoundError, HetznerTransportE
 from providers.hetzner.provider import HetznerProvider
 from providers.hetzner.settings import HetznerSettings
 from providers.setup_script import TAILSCALE_INSTALL
+from providers.ssh_keys import generate_ed25519_keypair
 
 
 def _settings(**overrides: Any) -> HetznerSettings:
@@ -206,16 +207,27 @@ TAILSCALE_INSTALL_COMMAND = (
     f"sh -c {shlex.quote(TAILSCALE_INSTALL)}"
     " && systemctl stop tailscaled && rm -rf /var/lib/tailscale"
 )
+REMOVE_HOST_KEYS_COMMAND = "rm -f /etc/ssh/ssh_host_* && sync"
 SKIPPED_COMMANDS = {
     "cloud-init status --wait",
     "rm -f /root/.ssh/authorized_keys",
     TAILSCALE_INSTALL_COMMAND,
+    REMOVE_HOST_KEYS_COMMAND,
 }
 
 
 @pytest.fixture
-async def builder(monkeypatch):
-    """Runs each command the build sends on this machine and keeps their list."""
+def builder_host_key(monkeypatch) -> tuple[str, str]:
+    """The host key pair the build gives its builder: every key the build mints is this one."""
+    key = generate_ed25519_keypair()
+    monkeypatch.setattr("providers.hetzner.provider.generate_ed25519_keypair", lambda: key)
+    return key
+
+
+@pytest.fixture
+async def builder(monkeypatch, builder_host_key):
+    """Serves the builder's host key, runs each command the build sends on this
+    machine, and keeps their list."""
     commands: list[str] = []
 
     async def run_locally(process: asyncssh.SSHServerProcess) -> None:
@@ -237,7 +249,7 @@ async def builder(monkeypatch):
     server = await asyncssh.listen(
         "127.0.0.1",
         0,
-        server_host_keys=[asyncssh.generate_private_key("ssh-ed25519")],
+        server_host_keys=[asyncssh.import_private_key(builder_host_key[0])],
         server_factory=AnyKey,
         process_factory=run_locally,
         encoding=None,
@@ -271,7 +283,9 @@ async def _build(provider: HetznerProvider, setup_script: str, steps: list[str])
 
 
 @pytest.mark.asyncio
-async def test_build_template_image_runs_the_script_and_snapshots_the_builder(builder, tmp_path):
+async def test_build_template_image_runs_the_script_and_snapshots_the_builder(
+    builder, builder_host_key, tmp_path
+):
     api = _builder_api_mock()
     provider = HetznerProvider(api, _settings())
     marker = tmp_path / "installed"
@@ -284,7 +298,16 @@ async def test_build_template_image_runs_the_script_and_snapshots_the_builder(bu
     assert builder.index("rm -f /root/.ssh/authorized_keys") < builder.index("sync")
     server_kwargs = api.create_server.await_args.kwargs
     assert server_kwargs["image"] == "161547269"
-    assert server_kwargs["user_data"] == ""
+    user_data = server_kwargs["user_data"]
+    assert user_data.startswith("#cloud-config\n")
+    assert json.loads(user_data.removeprefix("#cloud-config\n")) == {
+        "ssh_keys": {
+            "ed25519_private": builder_host_key[0],
+            "ed25519_public": builder_host_key[1],
+        }
+    }
+    assert builder.index("sync") < builder.index(REMOVE_HOST_KEYS_COMMAND)
+    assert builder[-1] == REMOVE_HOST_KEYS_COMMAND
     builder_name = server_kwargs["name"]
     assert server_kwargs["ssh_key_name"] == f"drukbox-{builder_name}"
     api.power_off.assert_awaited_once_with("12345")
@@ -395,6 +418,33 @@ async def test_build_template_image_fails_when_ssh_never_answers(monkeypatch):
     with pytest.raises(ProviderTransportError, match="could not reach template builder"):
         await _build(provider, "true", [])
 
+    api.delete_server.assert_awaited_once_with("12345")
+
+
+@pytest.mark.asyncio
+async def test_build_template_image_refuses_a_builder_with_another_host_key(monkeypatch):
+    server = await asyncssh.listen(
+        "127.0.0.1",
+        0,
+        server_host_keys=[asyncssh.generate_private_key("ssh-ed25519")],
+        server_factory=AnyKey,
+    )
+    monkeypatch.setattr(
+        "providers.hetzner.builder.asyncssh.connect",
+        functools.partial(asyncssh.connect, port=server.get_port()),
+    )
+    api = _builder_api_mock()
+    provider = HetznerProvider(api, _settings(bootstrap_ssh_timeout_seconds=0))
+
+    try:
+        with pytest.raises(ProviderTransportError, match="Host key"):
+            await _build(provider, "true", [])
+    finally:
+        server.close()
+
+    api.create_snapshot.assert_not_awaited()
+    builder_name = api.create_server.await_args.kwargs["name"]
+    api.delete_ssh_key.assert_awaited_once_with(f"drukbox-{builder_name}")
     api.delete_server.assert_awaited_once_with("12345")
 
 

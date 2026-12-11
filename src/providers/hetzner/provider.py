@@ -174,6 +174,12 @@ class HetznerProvider(VMProvider, TemplateCapability):
         name = f"template-{uuid.uuid4().hex[:12]}"
         key_name = f"drukbox-{name}"
         private_key, public_key = generate_ed25519_keypair()
+        host_private_key, host_public_key = generate_ed25519_keypair()
+        # cloud-init deletes the image's host keys and writes these before sshd
+        # starts, so the build's first connection can pin the builder's host key.
+        cloud_config = {
+            "ssh_keys": {"ed25519_private": host_private_key, "ed25519_public": host_public_key}
+        }
         labels = {"managed-by": self._service_label, "drukbox-host-name": name}
         timeout = get_settings().template_build_timeout
         try:
@@ -187,13 +193,14 @@ class HetznerProvider(VMProvider, TemplateCapability):
                     name=name,
                     image=base_image,
                     ssh_key_name=key_name,
-                    user_data="",
+                    user_data=f"#cloud-config\n{json.dumps(cloud_config)}\n",
                     labels=labels,
                 )
                 host = await self.api.wait_for_running_with_ip(server_id)
                 await set_up_builder(
                     host=host,
                     private_key=private_key,
+                    host_key=host_public_key,
                     setup_script=setup_script,
                     record_step=record_step,
                     connect_timeout_seconds=self.settings.bootstrap_ssh_timeout_seconds,
