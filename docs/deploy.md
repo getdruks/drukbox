@@ -367,10 +367,10 @@ reads the same `drukbox.env` and connects to the same database.
 ## Choose a networking mode
 
 Each provider decides whether its hosts join your tailnet. Cloudflare,
-Daytona, E2B, and Vercel always join it. Docker, docker-sbx, and Boat
-never do. AWS, Hetzner, Exoscale, and exe.dev join it when
-`AWS_TAILNET`, `HETZNER_TAILNET`, `EXOSCALE_TAILNET`, or `EXE_TAILNET`
-is `true` (default `false`).
+Daytona, E2B, and Vercel always join it. Docker and docker-sbx never
+do. AWS, Hetzner, Exoscale, exe.dev, and Boat join it when
+`AWS_TAILNET`, `HETZNER_TAILNET`, `EXOSCALE_TAILNET`, `EXE_TAILNET`, or
+`BOAT_TAILNET` is `true` (default `false`).
 
 Off the tailnet, callers reach sandboxes over the provider's public
 path. On AWS this means per-VM keypairs and the managed security
@@ -416,8 +416,9 @@ it is set, and keep the image local when it is not. The `docker-sbx` daemon
 has its own registry login. drukbox loads each template into that daemon
 and does not give it these credentials.
 
-AWS, Hetzner, and Exoscale boot from machine images. They have no
-templates and do not use these settings.
+AWS, Hetzner, and Exoscale boot from machine images and do not use these
+settings. Hetzner keeps each template as a server snapshot; AWS and
+Exoscale have no templates.
 
 ## AWS credentials and IAM
 
@@ -625,7 +626,7 @@ Core, optional:
 | `REGISTRY_USERNAME` | — | Registry user for private image pulls and template pushes. |
 | `REGISTRY_PASSWORD` | — | Registry password or token. |
 | `TEMPLATE_REPOSITORY` | — | Repository path on `REGISTRY_HOST` for template images, with no tag or digest. |
-| `TEMPLATE_BUILD_TIMEOUT` | `3600` | Max age in seconds of an unfinished template build before the janitor marks it failed. |
+| `TEMPLATE_BUILD_TIMEOUT` | `3600` | Seconds an unfinished template build may go without a build step before the janitor marks it failed. It must exceed a provider's longest silent step, such as a Hetzner power-off or snapshot, which each wait up to 30 minutes, or the janitor can fail a build mid-snapshot. |
 | `TEMPLATE_FAILED_RETENTION` | `86400` | Seconds that failed template records and diagnostics remain before the janitor deletes them. |
 | `TEMPLATE_UNUSED_TTL` | `1209600` | Seconds that an available template remains after its last use, or creation when never used. |
 | `LEASE_DEFAULT_TTL` | `86400` | Lease TTL in seconds for hosts created without an explicit `expires_at`, and the extension applied by an empty `POST /hosts/{id}/renew`. An explicit `expires_at: null` at create time opts out of expiry entirely. |
@@ -705,12 +706,44 @@ Hetzner provider:
 | `HETZNER_SERVER_TYPE` | `cx23` | Server type when the caller omits `instance_type`, e.g. `cx23`, `cx33`. Hetzner retires older generations (e.g. `cx22`); a deprecated type fails provisioning with a 422. |
 | `HETZNER_API_TIMEOUT` | `30.0` | Timeout for Hetzner API calls. |
 | `HETZNER_BOOTSTRAP_SSH_TIMEOUT_SECONDS` | `120.0` | ssh-keyscan retry budget for a fresh server. |
-| `HETZNER_SSH_USERNAME` | `root` | In-VM user callers SSH as. |
+| `HETZNER_SSH_USERNAME` | `root` | In-VM user callers SSH as. A user other than `root` gets the host's key and passwordless sudo. |
 | `HETZNER_TAILNET` | `false` | Join each host to the tailnet. The host keeps its key-locked public IP. |
 
 A fresh Hetzner server has no firewall — port 22 is open and SSH is
 key-only. Drukbox mints a per-VM ed25519 key on or off the tailnet;
 there is no security-group or ingress-CIDR configuration to manage.
+
+Hetzner attaches the key to `root`. When `HETZNER_SSH_USERNAME` names
+another user, the host's cloud-init adds that user, or updates it when
+the image or template already has it, with the key and passwordless
+sudo before sshd starts. On the tailnet, Tailscale SSH ignores the key:
+the tailnet SSH policy must let callers reach the sandbox tag as that
+user.
+
+With `HETZNER_TAILNET=true`, a host from a system image such as
+`ubuntu-24.04` installs Tailscale at boot before it joins the tailnet;
+see [Networking](networking.md#on-the-tailnet-the-overlay-is-the-security-model).
+Provisioning waits `DEVICE_DISCOVERY_TIMEOUT_SECONDS` (180 s) for the
+device, and the boot with the install can take longer. Use a template,
+or raise the timeout. A template built with `HETZNER_TAILNET=true`
+installs Tailscale before the setup script and clears its state, so its
+hosts skip the install.
+
+A Hetzner template is a server snapshot. `POST /templates` resolves the
+base image name, such as `ubuntu-24.04`, to the id of its build for the
+`HETZNER_SERVER_TYPE` architecture. The build boots a builder server of
+that type with its own key and an SSH host key that Drukbox makes and
+cloud-init installs, so the connection is pinned to it. It waits for
+cloud-init, removes root's `authorized_keys`, and runs the setup script as
+root over SSH from a file with no stdin. It then removes the SSH host keys,
+so that each host from the snapshot makes its own at first boot, powers the
+builder off, snapshots it with the
+`managed-by` label, and deletes the builder and its key, after a failure
+or after `TEMPLATE_BUILD_TIMEOUT` too. The builder joins no tailnet and
+gets no secrets, so the snapshot holds neither. Hetzner bills each builder
+for a full hour and each snapshot for its size. Deleting the template
+deletes the snapshot. A template cannot boot a host whose `instance_type`
+has another CPU architecture than `HETZNER_SERVER_TYPE`.
 
 Exoscale provider:
 

@@ -7,7 +7,7 @@ import pytest
 from pydantic import SecretStr
 
 from core.settings import get_settings
-from providers.docker import images
+from providers import setup_script
 from providers.docker.exceptions import DockerTransportError
 from providers.docker.images import (
     build_derived_image,
@@ -72,7 +72,7 @@ async def test_build_derived_image_publishes_to_the_template_repository(
     monkeypatch.setattr(get_settings(), "registry_username", "bot")
     monkeypatch.setattr(get_settings(), "registry_password", SecretStr("secret"))
     monkeypatch.setattr(get_settings(), "template_repository", "acme/templates")
-    monkeypatch.setattr(images, "SETUP_OUTPUT_INTERVAL_SECONDS", 0)
+    monkeypatch.setattr(setup_script, "SETUP_OUTPUT_INTERVAL_SECONDS", 0)
     docker = MagicMock(push_image=AsyncMock())
     docker.build_image.return_value.__aiter__.return_value = ["Installing nodejs"]
     record_step = AsyncMock()
