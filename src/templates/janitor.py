@@ -16,6 +16,10 @@ from templates.service import TemplateService, reapable
 
 logger = logging.getLogger(__name__)
 
+# A step of a live build gives up at the build timeout, give or take one request
+# to its provider. The margin lets it do so before the janitor calls the build dead.
+ABANDONED_BUILD_MARGIN = timedelta(seconds=120)
+
 
 async def reap_templates() -> None:
     settings = get_settings()
@@ -27,7 +31,10 @@ async def reap_templates() -> None:
             update(Template)
             .where(Template.status == TemplateStatus.BUILDING.value)
             .where(
-                Template.updated_at < utc_now() - timedelta(seconds=settings.template_build_timeout)
+                Template.updated_at
+                < utc_now()
+                - timedelta(seconds=settings.template_build_timeout)
+                - ABANDONED_BUILD_MARGIN
             )
             .values(
                 status=TemplateStatus.FAILED.value,
