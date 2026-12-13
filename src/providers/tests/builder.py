@@ -1,4 +1,3 @@
-from collections.abc import Generator
 from types import SimpleNamespace
 from typing import Any, Self
 
@@ -13,13 +12,9 @@ class Builder:
         self.commands: list[str] = []
         self.uploads: list[str] = []
 
-    def connect(self, host: str, **options: Any) -> Self:
+    async def connect(self, host: str, **options: Any) -> Self:
         self.connections.append({"host": host, **options})
         return self
-
-    def __await__(self) -> Generator[None, None, Self]:
-        return self
-        yield
 
     async def __aenter__(self) -> Self:
         return self

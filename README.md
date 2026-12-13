@@ -15,8 +15,8 @@ It owns the sandbox lifecycle end to end: host records and state in
 Postgres, inline provisioning in `POST /hosts`, provider VM creation
 and teardown, optional Tailscale networking, and the `ssh-keyscan`
 material callers need to connect. It hands back SSH coordinates and
-stops there — drukbox does not speak SSH and does not own a runtime
-inside the VM.
+stops there — drukbox opens no SSH session to a host and does not own a
+runtime inside the VM.
 
 ## Quickstart
 

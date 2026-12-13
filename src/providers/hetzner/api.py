@@ -49,22 +49,19 @@ class HetznerAPI:
         # Hetzner's name filter is exact, so a non-empty result means the key
         # already exists and can be reused.
         existing = await self._request("GET", "/ssh_keys", params={"name": name})
-        if existing["ssh_keys"]:
-            return
-        await self._request(
-            "POST",
-            "/ssh_keys",
-            json={"name": name, "public_key": public_key, "labels": labels},
-        )
+        if not existing["ssh_keys"]:
+            await self._request(
+                "POST",
+                "/ssh_keys",
+                json={"name": name, "public_key": public_key, "labels": labels},
+            )
 
     async def delete_ssh_key(self, name: str) -> None:
         existing = await self._request("GET", "/ssh_keys", params={"name": name})
         keys = existing["ssh_keys"]
         if keys:
             with contextlib.suppress(HetznerNotFoundError):
-                # A list/delete race (the key was removed between GET and DELETE)
-                # makes DELETE 404; treat it as success, like delete_server, so a
-                # race can't abort the rest of VM teardown.
+                # A key removed between the GET and the DELETE is deleted all the same.
                 await self._request("DELETE", f"/ssh_keys/{keys[0]['id']}")
 
     async def create_server(
@@ -97,10 +94,8 @@ class HetznerAPI:
         while True:
             server = (await self._request("GET", f"/servers/{server_id}"))["server"]
             if server["status"] == "running":
-                # A running server can briefly lack IPv4 (missing key, or a JSON
-                # null mid-path). Suppress KeyError and TypeError so a structural
-                # gap means "not ready" and we keep waiting, rather than raising
-                # past the provider's neutral-error boundary.
+                # A running server can briefly lack IPv4, as a missing key or a null.
+                # That means "not ready", so the wait goes on.
                 ip = None
                 with contextlib.suppress(KeyError, TypeError):
                     ip = server["public_net"]["ipv4"]["ip"]
@@ -147,9 +142,8 @@ class HetznerAPI:
         try:
             await self._wait_for_action(response["action"]["id"])
         except HetznerTransportError:
-            # A failed or stalled snapshot would otherwise stay in the project, billed.
-            # Hetzner locks an image while its snapshot runs, and the snapshot's
-            # own error is the one to report.
+            # A failed snapshot would otherwise stay in the project, billed. Hetzner
+            # locks one that still runs, and the action's error is the one to report.
             with contextlib.suppress(HetznerProviderError):
                 await self.delete_image(image_id)
             raise
@@ -159,8 +153,7 @@ class HetznerAPI:
         await self._request("DELETE", f"/images/{image_id}")
 
     async def find_server_names(self, label_selector: str) -> list[str]:
-        # ponytail: the first page alone. The janitor deletes what it finds, so its
-        # next run sees the rest.
+        # The first page alone: the janitor's next run sees the rest.
         response = await self._request(
             "GET", "/servers", params={"label_selector": label_selector, "per_page": "50"}
         )
@@ -174,22 +167,18 @@ class HetznerAPI:
         return str(servers[0]["id"])
 
     async def delete_server(self, server_id: str) -> None:
-        try:
+        # A server that is already gone is deleted all the same.
+        with contextlib.suppress(HetznerNotFoundError):
             await self._request("DELETE", f"/servers/{server_id}")
-        except HetznerNotFoundError:
-            # Idempotent teardown: a 404 means the server is already gone, which
-            # is the caller's intent. Operator cleanup can also race us.
-            return
 
     async def count_servers(self) -> int:
         response = await self._request("GET", "/servers", params={"per_page": "1"})
         return int(response["meta"]["pagination"]["total_entries"])
 
     async def aclose(self) -> None:
-        if not self._client:
-            return
-        await self._client.aclose()
-        self._client = None
+        if self._client:
+            await self._client.aclose()
+            self._client = None
 
     async def _wait_for_action(self, action_id: int) -> None:
         deadline = time.monotonic() + _ACTION_TIMEOUT_SECONDS

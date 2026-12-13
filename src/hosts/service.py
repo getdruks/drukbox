@@ -40,13 +40,12 @@ from templates.models import Template, TemplateStatus
 
 logger = logging.getLogger(__name__)
 
-_shebang, _, _join = (
+# The bootstrap installs Tailscale right after its shebang, before the join needs it.
+_SANDBOX_BOOTSTRAP_SCRIPT = (
     (pathlib.Path(__file__).resolve().parent / "scripts" / "sandbox_bootstrap.sh")
     .read_text(encoding="utf-8")
-    .partition("\n")
+    .replace("\n", f"\n{TAILSCALE_INSTALL}", 1)
 )
-# The bootstrap installs Tailscale under its own shebang, before the join needs it.
-_SANDBOX_BOOTSTRAP_SCRIPT = f"{_shebang}\n{TAILSCALE_INSTALL}{_join}"
 DELETE_BLOCKED_STATUSES = frozenset(
     {
         HostStatus.PROVISIONING.value,

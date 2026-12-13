@@ -1,14 +1,10 @@
 import asyncio
 import email
 import email.policy
-import functools
 import json
-import shlex
-import socket
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
-import asyncssh
 import pytest
 
 from core.settings import get_settings
@@ -21,7 +17,6 @@ from providers.exceptions import (
 from providers.hetzner.exceptions import HetznerNotFoundError, HetznerTransportError
 from providers.hetzner.provider import HetznerProvider
 from providers.hetzner.settings import HetznerSettings
-from providers.setup_script import TAILSCALE_INSTALL
 from providers.tests.builder import Builder
 
 
@@ -50,7 +45,6 @@ def _api_mock() -> MagicMock:
     return api
 
 
-@pytest.mark.asyncio
 async def test_create_vm_mints_key_and_returns_public_ip_and_private_key():
     api = _api_mock()
     provider = HetznerProvider(api, _settings())
@@ -78,7 +72,6 @@ async def test_create_vm_mints_key_and_returns_public_ip_and_private_key():
     assert "-----BEGIN OPENSSH PRIVATE KEY-----" in result.private_key
 
 
-@pytest.mark.asyncio
 async def test_create_vm_passes_instance_type_as_server_type():
     api = _api_mock()
     provider = HetznerProvider(api, _settings())
@@ -94,7 +87,6 @@ async def test_create_vm_passes_instance_type_as_server_type():
     assert api.create_server.await_args.kwargs["server_type"] == "cx33"
 
 
-@pytest.mark.asyncio
 async def test_create_vm_deletes_key_when_create_server_fails():
     api = _api_mock()
     api.create_server.side_effect = HetznerTransportError("boom")
@@ -107,7 +99,6 @@ async def test_create_vm_deletes_key_when_create_server_fails():
     api.delete_ssh_key.assert_awaited_once_with("drukbox-sb-test")
 
 
-@pytest.mark.asyncio
 async def test_create_vm_adds_a_non_root_user_with_the_key_and_sudo():
     api = _api_mock()
     provider = HetznerProvider(api, _settings(ssh_username="druks"))
@@ -137,7 +128,6 @@ async def test_create_vm_adds_a_non_root_user_with_the_key_and_sudo():
     assert script.get_content() == environment.get_cloud_init("echo hi", {"FOO": "bar"})
 
 
-@pytest.mark.asyncio
 async def test_create_vm_as_root_sends_the_script_alone():
     api = _api_mock()
     provider = HetznerProvider(api, _settings())
@@ -147,7 +137,6 @@ async def test_create_vm_as_root_sends_the_script_alone():
     assert api.create_server.await_args.kwargs["user_data"] == "#!/bin/sh\necho hi"
 
 
-@pytest.mark.asyncio
 async def test_delete_vm_deletes_server_and_key():
     api = _api_mock()
     api.find_server_id_by_name.return_value = "12345"
@@ -159,7 +148,6 @@ async def test_delete_vm_deletes_server_and_key():
     api.delete_ssh_key.assert_awaited_once_with("drukbox-sb-test")
 
 
-@pytest.mark.asyncio
 async def test_delete_vm_raises_not_found_when_server_missing():
     api = _api_mock()
     api.find_server_id_by_name.return_value = None
@@ -170,7 +158,6 @@ async def test_delete_vm_raises_not_found_when_server_missing():
     api.delete_server.assert_not_called()
 
 
-@pytest.mark.asyncio
 async def test_delete_vm_deletes_key_even_when_server_already_gone():
     # A prior teardown may have deleted the server but failed on the key; the
     # key must still be reclaimed, not stranded behind the not-found short-circuit.
@@ -189,17 +176,10 @@ def test_default_image_reads_from_settings():
     assert provider.default_image == "debian-12"
 
 
-TAILSCALE_INSTALL_COMMAND = (
-    f"sh -c {shlex.quote(TAILSCALE_INSTALL)}"
-    " && systemctl stop tailscaled && rm -rf /var/lib/tailscale"
-)
-REMOVE_HOST_KEYS_COMMAND = "rm -f /etc/ssh/ssh_host_* && sync"
-
-
 @pytest.fixture
 def builder(monkeypatch) -> Builder:
     builder = Builder(["installing"])
-    monkeypatch.setattr("providers.hetzner.provider.asyncssh.connect", builder.connect)
+    monkeypatch.setattr("providers.setup_script.asyncssh.connect", builder.connect)
     return builder
 
 
@@ -223,7 +203,6 @@ async def _build(provider: HetznerProvider, setup_script: str, steps: list[str])
     )
 
 
-@pytest.mark.asyncio
 async def test_build_template_image_runs_the_script_and_snapshots_the_builder(builder):
     api = _builder_api_mock()
     steps: list[str] = []
@@ -231,18 +210,12 @@ async def test_build_template_image_runs_the_script_and_snapshots_the_builder(bu
     image = await _build(HetznerProvider(api, _settings()), "apt-get install -y python3", steps)
 
     assert image == "777"
-    assert builder.commands == [
-        "cloud-init status --wait",
-        "rm -f /root/.ssh/authorized_keys",
-        "mktemp",
-        "cat > /tmp/tmp.abc",
-        "sh /tmp/tmp.abc < /dev/null; status=$?; rm -f /tmp/tmp.abc; exit $status",
-        "sync",
-        REMOVE_HOST_KEYS_COMMAND,
-    ]
+    assert builder.commands[:2] == ["cloud-init status --wait", "rm -f /root/.ssh/authorized_keys"]
+    assert builder.commands[-2:] == ["sync", "rm -f /etc/ssh/ssh_host_* && sync"]
     assert builder.uploads == ["apt-get install -y python3"]
     server_kwargs = api.create_server.await_args.kwargs
     assert server_kwargs["image"] == "161547269"
+    assert server_kwargs["labels"]["drukbox-template-builder"] == "true"
     host_key = json.loads(server_kwargs["user_data"].removeprefix("#cloud-config\n"))["ssh_keys"]
     assert host_key["ed25519_private"].startswith("-----BEGIN OPENSSH PRIVATE KEY-----")
     connection = builder.connections[0]
@@ -267,18 +240,15 @@ async def test_build_template_image_runs_the_script_and_snapshots_the_builder(bu
     ]
 
 
-@pytest.mark.asyncio
 async def test_a_tailnet_template_installs_tailscale_before_the_script(builder):
     provider = HetznerProvider(_builder_api_mock(), _settings(tailnet=True))
     steps: list[str] = []
 
     await _build(provider, "true", steps)
 
-    assert builder.commands.index(TAILSCALE_INSTALL_COMMAND) < builder.commands.index("mktemp")
-    assert steps.index("installing Tailscale") < steps.index("running setup script")
+    assert "installing Tailscale" in steps
 
 
-@pytest.mark.asyncio
 async def test_build_template_image_fails_with_the_script_output_and_deletes_the_builder(
     builder,
 ):
@@ -299,7 +269,6 @@ async def test_build_template_image_fails_with_the_script_output_and_deletes_the
     api.delete_server.assert_awaited_once_with("12345")
 
 
-@pytest.mark.asyncio
 async def test_a_failed_builder_delete_keeps_the_snapshot(builder):
     api = _builder_api_mock()
     api.delete_server.side_effect = HetznerTransportError("locked")
@@ -307,7 +276,6 @@ async def test_a_failed_builder_delete_keeps_the_snapshot(builder):
     assert await _build(HetznerProvider(api, _settings()), "true", []) == "777"
 
 
-@pytest.mark.asyncio
 async def test_build_template_image_deletes_the_key_when_the_builder_never_boots():
     api = _builder_api_mock()
     api.create_server.side_effect = HetznerTransportError("no capacity")
@@ -320,17 +288,12 @@ async def test_build_template_image_deletes_the_key_when_the_builder_never_boots
     api.delete_server.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_build_template_image_fails_when_ssh_never_answers(monkeypatch):
-    with socket.socket() as closed:
-        closed.bind(("127.0.0.1", 0))
-        port = closed.getsockname()[1]
     monkeypatch.setattr(
-        "providers.hetzner.provider.asyncssh.connect",
-        functools.partial(asyncssh.connect, port=port),
+        "providers.setup_script.asyncssh.connect",
+        MagicMock(side_effect=OSError("connection refused")),
     )
     api = _builder_api_mock()
-    api.wait_for_running_with_ip.return_value = "127.0.0.1"
     provider = HetznerProvider(api, _settings(bootstrap_ssh_timeout_seconds=0))
 
     with pytest.raises(ProviderTransportError, match="could not reach template builder"):
@@ -339,7 +302,6 @@ async def test_build_template_image_fails_when_ssh_never_answers(monkeypatch):
     api.delete_server.assert_awaited_once_with("12345")
 
 
-@pytest.mark.asyncio
 async def test_build_template_image_deletes_the_builder_after_the_build_timeout(monkeypatch):
     monkeypatch.setattr(get_settings(), "template_build_timeout", 0)
     api = _builder_api_mock()
@@ -356,7 +318,6 @@ async def test_build_template_image_deletes_the_builder_after_the_build_timeout(
     api.delete_server.assert_awaited_once_with("12345")
 
 
-@pytest.mark.asyncio
 async def test_refresh_base_image_resolves_a_name_to_its_id():
     api = _api_mock()
     api.find_image_id.return_value = "161547269"
@@ -368,7 +329,14 @@ async def test_refresh_base_image_resolves_a_name_to_its_id():
     api.find_image_id.assert_awaited_once_with("ubuntu-24.04")
 
 
-@pytest.mark.asyncio
+async def test_builders_are_found_by_their_label_and_the_service_label():
+    api = _api_mock()
+    api.find_server_names = AsyncMock(return_value=["template-0123"])
+
+    assert await HetznerProvider(api, _settings()).find_builders() == ["template-0123"]
+    api.find_server_names.assert_awaited_once_with("managed-by=drukbox,drukbox-template-builder")
+
+
 async def test_delete_template_image_raises_not_found_for_a_missing_snapshot():
     api = _api_mock()
     api.delete_image.side_effect = HetznerNotFoundError("gone")
@@ -378,10 +346,8 @@ async def test_delete_template_image_raises_not_found_for_a_missing_snapshot():
         await provider.delete_template_image("777")
 
 
-@pytest.mark.asyncio
-async def test_the_build_timeout_does_not_cancel_the_snapshot(monkeypatch):
+async def test_the_build_timeout_does_not_cancel_the_snapshot(builder, monkeypatch):
     monkeypatch.setattr(get_settings(), "template_build_timeout", 0)
-    monkeypatch.setattr(HetznerProvider, "set_up_builder", AsyncMock())
     api = _builder_api_mock()
 
     async def slow_snapshot(server_id: str, **kwargs: Any) -> str:

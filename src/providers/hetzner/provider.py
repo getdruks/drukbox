@@ -1,9 +1,6 @@
 import asyncio
 import contextlib
 import json
-import logging
-import shlex
-import time
 import uuid
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
@@ -20,16 +17,12 @@ from providers.exceptions import (
     ProviderNotFoundError,
     ProviderTransportError,
 )
-from providers.setup_script import TAILSCALE_INSTALL, run_setup_script
+from providers.setup_script import connect_to_builder, set_up_builder
 from providers.ssh_keys import generate_ed25519_keypair
 
 from .api import HetznerAPI
 from .exceptions import HetznerNotFoundError, HetznerProviderError
 from .settings import HetznerSettings
-
-logger = logging.getLogger(__name__)
-
-CONNECT_POLL_SECONDS = 3.0
 
 
 class HetznerProvider(VMProvider, TemplateCapability):
@@ -82,11 +75,8 @@ class HetznerProvider(VMProvider, TemplateCapability):
         memory_gb: int | None = None,
         egress: Egress = Egress.ALL,
     ) -> VMCreateResult:
-        # Always mint a per-VM key, on or off the tailnet: Hetzner servers
-        # have a public IP and no firewall by default, and attaching a key both
-        # locks port 22 and stops Hetzner emailing a root password (which it
-        # does when no key is attached). The caller's bootstrap script does the
-        # tailnet join, so the provider needs no branch.
+        # Every VM gets a key of its own, on or off the tailnet. A Hetzner server has
+        # a public IP and no firewall, and with no key Hetzner emails a root password.
         key_name = f"drukbox-{name}"
         private_key, public_key = generate_ed25519_keypair()
         labels = {"managed-by": self._service_label, "drukbox-host-name": name}
@@ -144,12 +134,8 @@ class HetznerProvider(VMProvider, TemplateCapability):
         )
 
     async def delete_vm(self, name: str) -> None:
-        # Delete the key first and unconditionally: delete_ssh_key is idempotent
-        # (a missing key is a no-op) and deleting it doesn't affect a running
-        # server, so the key can't be stranded behind the server-not-found
-        # short-circuit when an earlier teardown removed the server but not the
-        # key. delete_server treats a 404 as success, so a None lookup is the
-        # only not-found signal.
+        # The key goes first, since an earlier teardown can have deleted the server
+        # and left the key. A missing server is the only not-found signal.
         try:
             await self.api.delete_ssh_key(f"drukbox-{name}")
             server_id = await self.api.find_server_id_by_name(name)
@@ -207,13 +193,31 @@ class HetznerProvider(VMProvider, TemplateCapability):
                     labels=labels,
                 )
                 host = await self.api.wait_for_running_with_ip(server_id)
-                await self.set_up_builder(
+                # Hetzner's system images have no user but root.
+                async with await connect_to_builder(
                     host,
+                    username="root",
                     private_key=private_key,
                     host_key=host_public_key,
-                    setup_script=setup_script,
-                    record_step=record_step,
-                )
+                    timeout=self.settings.bootstrap_ssh_timeout_seconds,
+                ) as connection:
+                    await record_step("waiting for cloud-init")
+                    # cloud-init holds the apt lock while the image boots.
+                    await connection.run("cloud-init status --wait", check=False)
+                    # Every host booted from the snapshot would otherwise accept the
+                    # builder's key.
+                    await connection.run("rm -f /root/.ssh/authorized_keys", check=True)
+                    await set_up_builder(
+                        connection,
+                        setup_script=setup_script,
+                        record_step=record_step,
+                        sudo=False,
+                        tailnet=self.tailnet,
+                    )
+                    # cloud-init replaces the host keys of a new instance by default. This
+                    # covers an image or a script that turns that off, and syncs before
+                    # the hard power-off.
+                    await connection.run("rm -f /etc/ssh/ssh_host_* && sync", check=True)
             await record_step("powering off builder")
             await self.api.power_off(server_id)
             await record_step("creating snapshot")
@@ -228,71 +232,12 @@ class HetznerProvider(VMProvider, TemplateCapability):
             ) from exc
         except HetznerProviderError as exc:
             raise ProviderTransportError(str(exc)) from exc
-        finally:
-            with contextlib.suppress(ProviderNotFoundError):
-                try:
-                    await self.delete_vm(name)
-                except ProviderTransportError:
-                    # The snapshot or the build's own error outlives a failed cleanup.
-                    logger.exception("template builder was not deleted: name=%s", name)
-
-    async def set_up_builder(
-        self,
-        host: str,
-        *,
-        private_key: str,
-        host_key: str,
-        setup_script: str,
-        record_step: RecordStep,
-    ) -> None:
-        """Run ``setup_script`` as root on the builder that serves ``host_key``, and
-        leave its disk ready for a snapshot."""
-        deadline = time.monotonic() + self.settings.bootstrap_ssh_timeout_seconds
-        # sshd and the key cloud-init installs come up a little after the server runs.
-        while True:
-            try:
-                # Hetzner's system images have no user but root.
-                connection = await asyncssh.connect(
-                    host,
-                    username="root",
-                    client_keys=[asyncssh.import_private_key(private_key)],
-                    known_hosts=([asyncssh.import_public_key(host_key)], [], []),
-                    config=None,
-                    agent_path=None,
-                )
-                break
-            except (OSError, asyncssh.Error) as exc:
-                if time.monotonic() >= deadline:
-                    raise ProviderTransportError(
-                        f"could not reach template builder {host} over SSH: {exc}"
-                    ) from exc
-                await asyncio.sleep(CONNECT_POLL_SECONDS)
-
-        try:
-            async with connection:
-                await record_step("waiting for cloud-init")
-                # cloud-init holds the apt lock while the image boots.
-                await connection.run("cloud-init status --wait", check=False)
-                # Every host booted from the snapshot would otherwise accept the builder's key.
-                await connection.run("rm -f /root/.ssh/authorized_keys", check=True)
-                if self.tailnet:
-                    await record_step("installing Tailscale")
-                    # A started tailscaled made a machine key, which every host from the
-                    # snapshot would otherwise share.
-                    await connection.run(
-                        f"sh -c {shlex.quote(TAILSCALE_INSTALL)}"
-                        " && systemctl stop tailscaled && rm -rf /var/lib/tailscale",
-                        check=True,
-                    )
-                await run_setup_script(
-                    connection, setup_script=setup_script, record_step=record_step, sudo=False
-                )
-                # Defence in depth: on a new instance cloud-init's default ssh_deletekeys
-                # already replaces the builder's host keys, and this covers an image or
-                # setup script that turns that off. It syncs before the hard power-off.
-                await connection.run("rm -f /etc/ssh/ssh_host_* && sync", check=True)
         except (OSError, asyncssh.Error) as exc:
-            raise ProviderTransportError(f"SSH to template builder {host} failed: {exc}") from exc
+            raise ProviderTransportError(f"SSH to template builder {name} failed: {exc}") from exc
+        finally:
+            # The janitor deletes a builder that outlives this.
+            with contextlib.suppress(ProviderNotFoundError, ProviderTransportError):
+                await self.delete_vm(name)
 
     async def find_builders(self) -> list[str]:
         try:

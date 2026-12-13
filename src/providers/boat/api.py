@@ -1,6 +1,5 @@
 import asyncio
 import contextlib
-import logging
 import re
 import time
 from collections.abc import AsyncIterator
@@ -12,13 +11,12 @@ import httpx
 from . import exceptions
 from .settings import BoatSettings
 
-logger = logging.getLogger(__name__)
-
 # Every attempt reuses one idempotency key, so a lost response cannot allocate twice.
 CREATE_RETRIES = 2
 # Seconds before Boat stops a command. 600 is the longest Boat allows.
 COMMAND_TIMEOUT = 120
 LONGEST_COMMAND_TIMEOUT = 600
+SNAPSHOT_POLL_SECONDS = 5
 
 
 class BoatAPI:
@@ -27,7 +25,6 @@ class BoatAPI:
         self.client = httpx.AsyncClient(
             base_url=settings.api_url.rstrip("/") + "/",
             headers={"Authorization": f"Bearer {settings.api_token}"},
-            timeout=httpx.Timeout(settings.api_timeout, connect=5),
         )
 
     async def create_sandbox(
@@ -98,36 +95,24 @@ class BoatAPI:
             raise exceptions.BoatCommandError("Boat sandbox command failed")
 
     async def save_snapshot(self, sandbox_id: str, name: str) -> None:
-        """Return once the snapshot is ready. A failed save deletes what it left,
-        since no template references it. Boat can start a save whose response is lost."""
+        """Return once the snapshot is ready. Boat has no call that waits for a save,
+        so this asks until the save settles."""
+        await self.request("POST", "saved-snapshots", json={"sandboxId": sandbox_id, "name": name})
         deadline = time.monotonic() + self.settings.snapshot_timeout
-        try:
-            await self.request(
-                "POST", "saved-snapshots", json={"sandboxId": sandbox_id, "name": name}
-            )
-            while True:
-                snapshot = (await self.request("GET", f"saved-snapshots/{name}"))["snapshot"]
-                if snapshot["status"] == "ready":
-                    return
-                if snapshot["status"] != "saving":
-                    raise exceptions.BoatCommandError(
-                        f"Boat snapshot {name} is {snapshot['status']}: "
-                        f"{snapshot.get('error', 'no reason given')}"
-                    )
-                if time.monotonic() >= deadline:
-                    raise exceptions.BoatTransportError(
-                        f"Boat snapshot {name} did not become ready"
-                    )
-                await asyncio.sleep(5)
-        except BaseException:
-            try:
+        while True:
+            snapshot = (await self.request("GET", f"saved-snapshots/{name}"))["snapshot"]
+            if snapshot["status"] != "saving" or time.monotonic() >= deadline:
+                break
+            await asyncio.sleep(SNAPSHOT_POLL_SECONDS)
+        if snapshot["status"] != "ready":
+            # No template references a failed save. Boat refuses to delete one that
+            # still saves.
+            with contextlib.suppress(exceptions.BoatError):
                 await self.delete_snapshot(name)
-            except exceptions.BoatNotFoundError:
-                pass
-            except exceptions.BoatError:
-                # Boat refuses to delete a snapshot that is still saving.
-                logger.exception("Boat snapshot of a failed save was not deleted: name=%s", name)
-            raise
+            raise exceptions.BoatCommandError(
+                f"Boat snapshot {name} did not become ready: "
+                f"{snapshot.get('error', snapshot['status'])}"
+            )
 
     async def delete_snapshot(self, name: str) -> None:
         await self.request("DELETE", f"saved-snapshots/{name}")
@@ -181,7 +166,7 @@ class BoatAPI:
                 json=json,
                 params=params,
                 headers=headers,
-                timeout=timeout or self.settings.api_timeout,
+                timeout=httpx.Timeout(timeout or self.settings.api_timeout, connect=5),
             )
         except httpx.RequestError as exc:
             raise exceptions.BoatTransportError("Boat API transport failed") from exc

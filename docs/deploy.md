@@ -706,7 +706,7 @@ Hetzner provider:
 | `HETZNER_DEFAULT_IMAGE` | `ubuntu-24.04` | Image name/id used when the caller omits `image`. |
 | `HETZNER_SERVER_TYPE` | `cx23` | Server type when the caller omits `instance_type`, e.g. `cx23`, `cx33`. Hetzner retires older generations (e.g. `cx22`); a deprecated type fails provisioning with a 422. |
 | `HETZNER_API_TIMEOUT` | `30.0` | Timeout for Hetzner API calls. |
-| `HETZNER_BOOTSTRAP_SSH_TIMEOUT_SECONDS` | `120.0` | ssh-keyscan retry budget for a fresh server. |
+| `HETZNER_BOOTSTRAP_SSH_TIMEOUT_SECONDS` | `120.0` | ssh-keyscan retry budget for a fresh server. A template build waits this long for its builder's SSH. |
 | `HETZNER_SSH_USERNAME` | `root` | In-VM user callers SSH as. A user other than `root` gets the host's key and passwordless sudo. |
 | `HETZNER_TAILNET` | `false` | Join each host to the tailnet. The host keeps its key-locked public IP. |
 
@@ -740,8 +740,8 @@ root over SSH from a file with no stdin. It then removes the SSH host keys,
 so that each host from the snapshot makes its own at first boot, powers the
 builder off, snapshots it with the
 `managed-by` label, and deletes the builder and its key, after a failure
-or after `TEMPLATE_BUILD_TIMEOUT` too. A build whose process dies leaves
-its builder behind. The janitor finds builders by the
+or after `TEMPLATE_BUILD_TIMEOUT` too. A build whose process dies, or a
+deletion that fails, leaves its builder behind. The janitor finds builders by the
 `drukbox-template-builder` label and deletes them once no Hetzner build is
 in flight. The builder joins no tailnet and
 gets no secrets, so the snapshot holds neither. Hetzner bills each builder

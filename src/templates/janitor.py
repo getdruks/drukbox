@@ -20,10 +20,8 @@ logger = logging.getLogger(__name__)
 async def reap_templates() -> None:
     settings = get_settings()
 
-    # Builds with no step within the timeout become failed in one guarded
-    # UPDATE — the WHERE is the race guard, like the pool claim. This is the
-    # only exit for a build whose process died; the failed-retention sweep
-    # deletes it later.
+    # The WHERE guards the race with a build that still runs. This is the only
+    # exit for a build whose process died.
     async with async_session_factory() as session:
         result = await session.execute(
             update(Template)
@@ -76,9 +74,9 @@ async def delete_abandoned_builders() -> None:
     for provider in providers:
         try:
             vm = get_vm_provider(provider)
+            # The builders come first: one that a build makes after the check below
+            # is not among them.
             builders = await resolve_capability(vm, TemplateCapability).find_builders()
-            # The builders come first: one that a build makes after this check was
-            # not among them.
             async with async_session_factory() as session:
                 building = await session.scalar(
                     select(Template.id)
@@ -86,7 +84,9 @@ async def delete_abandoned_builders() -> None:
                     .where(Template.status == TemplateStatus.BUILDING.value)
                     .limit(1)
                 )
-            for builder in [] if building else builders:
+            if building:
+                continue
+            for builder in builders:
                 with contextlib.suppress(ProviderNotFoundError):
                     await vm.delete_vm(builder)
                     logger.info(

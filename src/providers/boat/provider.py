@@ -1,9 +1,7 @@
 import asyncio
 import contextlib
 import hashlib
-import logging
 import re
-import shlex
 import uuid
 from typing import ClassVar, Self
 
@@ -14,14 +12,12 @@ from providers import environment
 from providers.base import VMCreateResult, VMProvider
 from providers.capabilities import Egress, RecordStep, TemplateCapability
 from providers.exceptions import ProviderCommandError, ProviderTransportError
-from providers.setup_script import TAILSCALE_INSTALL, run_setup_script
+from providers.setup_script import connect_to_builder, set_up_builder
 from providers.ssh_keys import generate_ed25519_keypair
 
 from .api import COMMAND_TIMEOUT, LONGEST_COMMAND_TIMEOUT, BoatAPI
-from .exceptions import BoatCommandError, BoatError, BoatNotFoundError
+from .exceptions import BoatCommandError, BoatError
 from .settings import BoatSettings
-
-logger = logging.getLogger(__name__)
 
 
 class BoatProvider(VMProvider, TemplateCapability):
@@ -135,14 +131,34 @@ class BoatProvider(VMProvider, TemplateCapability):
                     snapshots=True,
                 )
                 await self.api.wait_ready(sandbox_id)
-                address = await self.api.configure_ssh(sandbox_id, public_key)
-                await self.set_up_builder(
-                    address,
-                    private_key=private_key,
-                    public_key=public_key,
-                    setup_script=setup_script,
-                    record_step=record_step,
+                host, port, username, host_key = await self.api.configure_ssh(
+                    sandbox_id, public_key
                 )
+                if not host_key:
+                    raise BoatCommandError("Boat returned no SSH host key to pin the builder to")
+                # Unlike the command call that provisions a host, SSH puts no time
+                # limit on the script.
+                async with await connect_to_builder(
+                    host,
+                    port=port,
+                    username=username,
+                    private_key=private_key,
+                    host_key=host_key,
+                    timeout=self.settings.bootstrap_ssh_timeout_seconds,
+                ) as connection:
+                    # Every host booted from the snapshot would otherwise accept the
+                    # builder's key.
+                    await connection.run(
+                        f"sed -i '\\|{public_key.split()[1]}|d' ~/.ssh/authorized_keys",
+                        check=True,
+                    )
+                    await set_up_builder(
+                        connection,
+                        setup_script=setup_script,
+                        record_step=record_step,
+                        sudo=True,
+                        tailnet=self.tailnet,
+                    )
             await record_step("saving snapshot")
             await self.api.save_snapshot(sandbox_id, snapshot)
         except TimeoutError as exc:
@@ -151,15 +167,13 @@ class BoatProvider(VMProvider, TemplateCapability):
             ) from exc
         except (BoatError, KeyError, TypeError, ValueError) as exc:
             raise ProviderCommandError(f"Boat template builder {builder} failed: {exc}") from exc
+        except (OSError, asyncssh.Error) as exc:
+            raise ProviderTransportError(f"SSH to Boat builder {builder} failed: {exc}") from exc
         finally:
-            try:
-                # A timeout during creation leaves no sandbox id, so the name finds the builder.
+            # A lost create response leaves no sandbox id, so the name finds the builder.
+            # The janitor deletes a builder that outlives this.
+            with contextlib.suppress(BoatError):
                 await self.api.delete_sandbox(sandbox_id or await self.api.find_sandbox(builder))
-            except BoatNotFoundError:
-                pass
-            except BoatError:
-                # The snapshot or the build's own error outlives a failed cleanup.
-                logger.exception("Boat template builder was not deleted: name=%s", builder)
         return snapshot
 
     async def find_builders(self) -> list[str]:
@@ -169,48 +183,6 @@ class BoatProvider(VMProvider, TemplateCapability):
             async for sandbox in self.api.list_sandboxes()
             if sandbox["name"].startswith(f"{label}template-builder:")
         ]
-
-    async def set_up_builder(
-        self,
-        address: tuple[str, int, str, str],
-        *,
-        private_key: str,
-        public_key: str,
-        setup_script: str,
-        record_step: RecordStep,
-    ) -> None:
-        """Run ``setup_script`` as root over SSH, which puts no time limit on it,
-        unlike the command call that provisions a host."""
-        host, port, username, host_key = address
-        if not host_key:
-            raise BoatCommandError("Boat returned no SSH host key to pin the builder to")
-        try:
-            async with asyncssh.connect(
-                host,
-                port=port,
-                username=username,
-                client_keys=[asyncssh.import_private_key(private_key)],
-                known_hosts=([asyncssh.import_public_key(host_key)], [], []),
-                config=None,
-                agent_path=None,
-            ) as connection:
-                # Every host booted from the snapshot would otherwise accept the builder's key.
-                key = public_key.split()[1]
-                await connection.run(f"sed -i '\\|{key}|d' ~/.ssh/authorized_keys", check=True)
-                if self.tailnet:
-                    await record_step("installing Tailscale")
-                    # A started tailscaled made a machine key, which every host from
-                    # the snapshot would otherwise share.
-                    await connection.run(
-                        f"sudo sh -c {shlex.quote(TAILSCALE_INSTALL)}"
-                        " && sudo systemctl stop tailscaled && sudo rm -rf /var/lib/tailscale",
-                        check=True,
-                    )
-                await run_setup_script(
-                    connection, setup_script=setup_script, record_step=record_step, sudo=True
-                )
-        except (OSError, asyncssh.Error) as exc:
-            raise ProviderTransportError(f"SSH to Boat builder {host} failed: {exc}") from exc
 
     async def delete_template_image(self, image: str) -> None:
         await self.api.delete_snapshot(image)

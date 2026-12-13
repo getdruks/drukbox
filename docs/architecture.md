@@ -16,9 +16,11 @@ configuration and one adapter package, nothing else. Two rules keep
 that true:
 
 - **The contract stays thin.** The API hands back SSH coordinates and
-  `known_hosts` material, then stops. Drukbox does not speak SSH, does
-  not own a runtime inside the VM, and does not create Linux users.
-  Everything past the SSH handshake is the caller's job.
+  `known_hosts` material, then stops. Drukbox opens no SSH session to a
+  host and does not own a runtime inside the VM. It creates a Linux user
+  only on Hetzner, when `HETZNER_SSH_USERNAME` is not `root`. Everything
+  past the SSH handshake is the caller's job. A template builder is the
+  one machine that Drukbox connects to over SSH.
 - **Provider knowledge stays in the provider package.** Each package
   carries the fixes for that provider's sharp edges (EC2's
   split-horizon DNS, exe.dev's command escaping, Tailscale's
