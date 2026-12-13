@@ -18,7 +18,7 @@ from providers.setup_script import TAILSCALE_INSTALL, run_setup_script
 from providers.ssh_keys import generate_ed25519_keypair
 
 from .api import COMMAND_TIMEOUT, LONGEST_COMMAND_TIMEOUT, BoatAPI
-from .exceptions import BoatError, BoatNotFoundError
+from .exceptions import BoatCommandError, BoatError, BoatNotFoundError
 from .settings import BoatSettings
 
 logger = logging.getLogger(__name__)
@@ -75,10 +75,12 @@ class BoatProvider(VMProvider, TemplateCapability):
             raise ProviderTransportError("Boat sandbox allocation failed") from exc
         try:
             await self.api.wait_ready(sandbox_id)
-            # The tailnet bootstrap installs Tailscale on a box that lacks it.
+            # The script holds the environment, so it goes in on stdin: Boat keeps a
+            # command's text. The tailnet bootstrap installs Tailscale on a box that lacks it.
             await self.api.run_command(
                 sandbox_id,
-                f"sudo -n bash -e -c {shlex.quote(script)}",
+                """sudo -n bash -e -c 'eval "$(cat)"'""",
+                stdin=script,
                 timeout_seconds=LONGEST_COMMAND_TIMEOUT if self.tailnet else COMMAND_TIMEOUT,
             )
             host, port, username, _ = await self.api.configure_ssh(sandbox_id, public_key)
@@ -150,18 +152,23 @@ class BoatProvider(VMProvider, TemplateCapability):
         except (BoatError, KeyError, TypeError, ValueError) as exc:
             raise ProviderCommandError(f"Boat template builder {builder} failed: {exc}") from exc
         finally:
-            await self.delete_builder(builder, sandbox_id)
+            try:
+                # A timeout during creation leaves no sandbox id, so the name finds the builder.
+                await self.api.delete_sandbox(sandbox_id or await self.api.find_sandbox(builder))
+            except BoatNotFoundError:
+                pass
+            except BoatError:
+                # The snapshot or the build's own error outlives a failed cleanup.
+                logger.exception("Boat template builder was not deleted: name=%s", builder)
         return snapshot
 
-    async def delete_builder(self, builder: str, sandbox_id: str) -> None:
-        """A timeout during creation leaves no sandbox id, so the name finds the builder."""
-        try:
-            await self.api.delete_sandbox(sandbox_id or await self.api.find_sandbox(builder))
-        except BoatNotFoundError:
-            pass
-        except BoatError:
-            # The snapshot or the build's own error outlives a failed cleanup.
-            logger.exception("Boat template builder was not deleted: name=%s", builder)
+    async def find_builders(self) -> list[str]:
+        label = f"{self.service_label}:"
+        return [
+            sandbox["name"].removeprefix(label)
+            async for sandbox in self.api.list_sandboxes()
+            if sandbox["name"].startswith(f"{label}template-builder:")
+        ]
 
     async def set_up_builder(
         self,
@@ -175,6 +182,8 @@ class BoatProvider(VMProvider, TemplateCapability):
         """Run ``setup_script`` as root over SSH, which puts no time limit on it,
         unlike the command call that provisions a host."""
         host, port, username, host_key = address
+        if not host_key:
+            raise BoatCommandError("Boat returned no SSH host key to pin the builder to")
         try:
             async with asyncssh.connect(
                 host,

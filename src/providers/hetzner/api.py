@@ -5,7 +5,7 @@ from typing import Any, Self
 
 import httpx
 
-from .exceptions import HetznerNotFoundError, HetznerTransportError
+from .exceptions import HetznerNotFoundError, HetznerProviderError, HetznerTransportError
 from .settings import HetznerSettings
 
 _RUN_TO_IP_TIMEOUT_SECONDS = 300
@@ -148,13 +148,23 @@ class HetznerAPI:
             await self._wait_for_action(response["action"]["id"])
         except HetznerTransportError:
             # A failed or stalled snapshot would otherwise stay in the project, billed.
-            with contextlib.suppress(HetznerNotFoundError):
+            # Hetzner locks an image while its snapshot runs, and the snapshot's
+            # own error is the one to report.
+            with contextlib.suppress(HetznerProviderError):
                 await self.delete_image(image_id)
             raise
         return image_id
 
     async def delete_image(self, image_id: str) -> None:
         await self._request("DELETE", f"/images/{image_id}")
+
+    async def find_server_names(self, label_selector: str) -> list[str]:
+        # ponytail: the first page alone. The janitor deletes what it finds, so its
+        # next run sees the rest.
+        response = await self._request(
+            "GET", "/servers", params={"label_selector": label_selector, "per_page": "50"}
+        )
+        return [server["name"] for server in response["servers"]]
 
     async def find_server_id_by_name(self, name: str) -> str | None:
         response = await self._request("GET", "/servers", params={"name": name})

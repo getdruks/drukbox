@@ -41,7 +41,9 @@ from [Networking](networking.md). The tailnet SSH policy must let callers
 log in as `user`.
 
 Drukbox writes the environment and runs the tailnet bootstrap in one
-command through the command API. On the native image the bootstrap first
+command through the command API. The script goes in on the command's
+standard input. Boat keeps the text of a command in the sandbox's history
+for 24 hours, and it does not keep the input. On the native image the bootstrap first
 installs Tailscale (see [Networking](networking.md)), so Boat stops the
 command after 600 seconds, its longest limit, instead of 120. The
 bootstrap starts `tailscaled` with systemd and joins the tailnet with
@@ -64,8 +66,11 @@ A template is a Boat saved snapshot. `POST /templates` with
 
 1. Drukbox creates a builder sandbox from `base_image` with snapshots on,
    because Boat cannot save a sandbox created without them. `base_image` is
-   `default` or a named snapshot, as for a host.
-2. It connects over SSH, pinned to the host key that Boat returns. Unlike
+   `default` or a named snapshot, as for a host. Drukbox takes the name
+   as fixed. After a save under the same name, delete the template to
+   build it again.
+2. It connects over SSH, pinned to the host key that Boat returns. The
+   build fails if Boat returns none. Unlike
    the command call that provisions a host, SSH puts no time limit on the
    script. It removes the builder's key from `~/.ssh/authorized_keys`, so
    hosts booted from the snapshot do not accept it. It writes the setup
@@ -77,7 +82,8 @@ A template is a Boat saved snapshot. `POST /templates` with
 4. It deletes the builder, also when the build fails. A builder that a
    timeout interrupted before Boat returned its ID is found by its name,
    `SERVICE_LABEL:template-builder:<id>`. A failed deletion is logged with
-   that name.
+   that name. A build whose process dies leaves its builder behind. The
+   janitor deletes every builder once no Boat build is in flight.
 
 A failed script fails the template. Its exit status and the end of its
 output are in `last_error`. A snapshot status other than `saving` or `ready`

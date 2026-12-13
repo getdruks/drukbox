@@ -31,7 +31,8 @@ docker run --rm --env-file drukbox.env "$IMAGE" .venv/bin/python -m hosts.pool
 
 The janitor reaps expired and orphaned hosts, marks abandoned template
 builds failed, keeps failed builds for diagnosis, and deletes failed or
-unused templates. The pool maintainer
+unused templates. It also deletes the builders that dead builds left at
+Hetzner or Boat. The pool maintainer
 pre-provisions warm hosts per provider and only does anything when at
 least one provider has a warm target (`POOL_SIZES` / `POOL_SIZE`).
 Schedule both under your cron infrastructure (k8s `CronJob`,
@@ -739,7 +740,10 @@ root over SSH from a file with no stdin. It then removes the SSH host keys,
 so that each host from the snapshot makes its own at first boot, powers the
 builder off, snapshots it with the
 `managed-by` label, and deletes the builder and its key, after a failure
-or after `TEMPLATE_BUILD_TIMEOUT` too. The builder joins no tailnet and
+or after `TEMPLATE_BUILD_TIMEOUT` too. A build whose process dies leaves
+its builder behind. The janitor finds builders by the
+`drukbox-template-builder` label and deletes them once no Hetzner build is
+in flight. The builder joins no tailnet and
 gets no secrets, so the snapshot holds neither. Hetzner bills each builder
 for a full hour and each snapshot for its size. Deleting the template
 deletes the snapshot. A template cannot boot a host whose `instance_type`
