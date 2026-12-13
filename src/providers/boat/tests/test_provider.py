@@ -401,13 +401,10 @@ async def test_a_failed_poll_does_not_fail_the_save(provider, sandbox, snapshot)
 
 
 @pytest.mark.respx(assert_all_called=False)
-async def test_a_save_still_running_at_the_timeout_fails_the_build(provider, sandbox, snapshot):
-    provider.api.settings.snapshot_timeout = 0.01
-    snapshot["get"].mock(return_value=httpx.Response(200, json={"snapshot": {"status": "saving"}}))
+async def test_a_save_still_running_at_the_timeout_fails(provider, snapshot):
     snapshot["delete"].respond(409, json={"code": "save_in_progress"})
     with pytest.raises(exceptions.ProviderCommandError, match="did not become ready: saving"):
-        await build(provider, Builder([]), [])
-    assert sandbox["delete"].called
+        await provider.api.save_snapshot(SANDBOX, "test-node-tools-0123", timeout=0)
 
 
 @pytest.mark.respx(assert_all_called=False)

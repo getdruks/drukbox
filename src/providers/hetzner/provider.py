@@ -165,9 +165,9 @@ class HetznerProvider(VMProvider, TemplateCapability):
         }
         timeout = get_settings().template_build_timeout
         try:
-            # Bounds the boot and the setup script, which can hang. The snapshot
-            # actions run after it, bounded by their own deadline, so a timeout
-            # never cancels a snapshot halfway and orphans it.
+            # Bounds the boot and the setup script, which can hang. The power-off and
+            # the snapshot each get the same time again, uncancelled, so a timeout
+            # never leaves half a snapshot behind.
             async with asyncio.timeout(timeout):
                 await record_step("booting builder")
                 await self.api.ensure_ssh_key(name=key_name, public_key=public_key, labels=labels)
@@ -205,12 +205,13 @@ class HetznerProvider(VMProvider, TemplateCapability):
                     # the hard power-off.
                     await connection.run("rm -f /etc/ssh/ssh_host_* && sync", check=True)
             await record_step("powering off builder")
-            await self.api.power_off(server_id)
+            await self.api.power_off(server_id, timeout=timeout)
             await record_step("creating snapshot")
             return await self.api.create_snapshot(
                 server_id,
                 description=label,
                 labels={"managed-by": self._service_label},
+                timeout=timeout,
             )
         except TimeoutError as exc:
             raise ProviderCommandError(

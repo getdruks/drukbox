@@ -225,7 +225,7 @@ async def test_power_off_waits_for_the_action(respx_mock, monkeypatch):
         ],
     )
 
-    await _api().power_off("5")
+    await _api().power_off("5", timeout=60)
 
     assert action.call_count == 2
 
@@ -242,7 +242,7 @@ async def test_create_snapshot_returns_image_id_once_the_action_succeeds(respx_m
     )
 
     image_id = await _api().create_snapshot(
-        "5", description="python", labels={"managed-by": "drukbox"}
+        "5", description="python", labels={"managed-by": "drukbox"}, timeout=60
     )
 
     assert image_id == "42"
@@ -272,14 +272,13 @@ async def test_create_snapshot_raises_when_the_action_fails(respx_mock):
     delete = respx_mock.delete("/images/42").mock(return_value=httpx.Response(204))
 
     with pytest.raises(HetznerTransportError, match="disk busy"):
-        await _api().create_snapshot("5", description="", labels={})
+        await _api().create_snapshot("5", description="", labels={}, timeout=60)
 
     assert delete.called
 
 
 @respx.mock(base_url=BASE_URL)
-async def test_create_snapshot_deletes_a_stalled_snapshot(respx_mock, monkeypatch):
-    monkeypatch.setattr("providers.hetzner.api._ACTION_TIMEOUT_SECONDS", 0)
+async def test_create_snapshot_deletes_a_stalled_snapshot(respx_mock):
     respx_mock.post("/servers/5/actions/create_image").mock(
         return_value=httpx.Response(201, json={"image": {"id": 42}, "action": {"id": 12}}),
     )
@@ -293,8 +292,8 @@ async def test_create_snapshot_deletes_a_stalled_snapshot(respx_mock, monkeypatc
         return_value=httpx.Response(404, json={"error": {"code": "not_found", "message": "x"}}),
     )
 
-    with pytest.raises(HetznerTransportError, match="did not finish within 0s"):
-        await _api().create_snapshot("5", description="", labels={})
+    with pytest.raises(HetznerTransportError, match="did not finish within 0 seconds"):
+        await _api().create_snapshot("5", description="", labels={}, timeout=0)
 
     assert delete.called
 

@@ -94,12 +94,12 @@ class BoatAPI:
         if result["timedOut"] or result["exitCode"] != 0 or not result["success"]:
             raise exceptions.BoatCommandError("Boat sandbox command failed")
 
-    async def save_snapshot(self, sandbox_id: str, name: str) -> None:
+    async def save_snapshot(self, sandbox_id: str, name: str, *, timeout: float) -> None:
         """Return once the snapshot is ready. Boat has no call that waits for a save,
         so this asks until the save settles."""
         await self.request("POST", "saved-snapshots", json={"sandboxId": sandbox_id, "name": name})
         snapshot = {"status": "saving"}
-        deadline = time.monotonic() + self.settings.snapshot_timeout
+        deadline = time.monotonic() + timeout
         while snapshot["status"] == "saving" and time.monotonic() < deadline:
             await asyncio.sleep(SNAPSHOT_POLL_SECONDS)
             # A save takes minutes, and one failed question must not fail it.

@@ -120,7 +120,7 @@ class BoatProvider(VMProvider, TemplateCapability):
         timeout = get_settings().template_build_timeout
         try:
             # Bounds the builder's boot and the setup script, which can hang. The save
-            # runs after it under its own deadline: Boat refuses to delete a snapshot
+            # gets the same time again, uncancelled: Boat refuses to delete a snapshot
             # while it saves, so a cancelled save would leave it behind.
             async with asyncio.timeout(timeout):
                 await record_step("creating builder sandbox")
@@ -160,7 +160,7 @@ class BoatProvider(VMProvider, TemplateCapability):
                         tailnet=self.tailnet,
                     )
             await record_step("saving snapshot")
-            await self.api.save_snapshot(sandbox_id, snapshot)
+            await self.api.save_snapshot(sandbox_id, snapshot, timeout=timeout)
         except TimeoutError as exc:
             raise ProviderCommandError(
                 f"Boat template build exceeded the {timeout}-second build timeout"
