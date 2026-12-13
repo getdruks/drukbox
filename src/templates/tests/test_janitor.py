@@ -10,7 +10,7 @@ from core.settings import get_settings
 from hosts.service import utc_now
 from providers.capabilities import RecordStep
 from providers.exceptions import ProviderNotFoundError, ProviderTransportError
-from templates.janitor import reap_templates
+from templates.janitor import ABANDONED_BUILD_MARGIN, reap_templates
 from templates.models import Template, TemplateStatus
 from templates.service import TemplateService
 
@@ -53,13 +53,13 @@ async def test_janitor_marks_only_abandoned_builds_failed(template_provider):
     abandoned = await _create_template(
         provider=template_provider.name,
         status=TemplateStatus.BUILDING,
-        age=timedelta(seconds=settings.template_build_timeout + 1),
+        age=timedelta(seconds=settings.template_build_timeout + 1) + ABANDONED_BUILD_MARGIN,
         name="abandoned",
     )
     fresh = await _create_template(
         provider=template_provider.name,
         status=TemplateStatus.BUILDING,
-        age=timedelta(seconds=settings.template_build_timeout - 1),
+        age=timedelta(seconds=settings.template_build_timeout + 1),
         name="fresh",
     )
 
@@ -82,7 +82,7 @@ async def test_janitor_marks_only_abandoned_builds_failed(template_provider):
 async def test_janitor_fails_a_quiet_build_but_not_one_whose_steps_keep_coming(
     template_provider, monkeypatch
 ):
-    age = timedelta(seconds=get_settings().template_build_timeout + 1)
+    age = timedelta(seconds=get_settings().template_build_timeout + 1) + ABANDONED_BUILD_MARGIN
     busy = await _create_template(
         provider=template_provider.name, status=TemplateStatus.BUILDING, age=age, name="busy"
     )
