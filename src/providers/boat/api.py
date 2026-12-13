@@ -98,12 +98,13 @@ class BoatAPI:
         """Return once the snapshot is ready. Boat has no call that waits for a save,
         so this asks until the save settles."""
         await self.request("POST", "saved-snapshots", json={"sandboxId": sandbox_id, "name": name})
+        snapshot = {"status": "saving"}
         deadline = time.monotonic() + self.settings.snapshot_timeout
-        while True:
-            snapshot = (await self.request("GET", f"saved-snapshots/{name}"))["snapshot"]
-            if snapshot["status"] != "saving" or time.monotonic() >= deadline:
-                break
+        while snapshot["status"] == "saving" and time.monotonic() < deadline:
             await asyncio.sleep(SNAPSHOT_POLL_SECONDS)
+            # A save takes minutes, and one failed question must not fail it.
+            with contextlib.suppress(exceptions.BoatTransportError):
+                snapshot = (await self.request("GET", f"saved-snapshots/{name}"))["snapshot"]
         if snapshot["status"] != "ready":
             # No template references a failed save. Boat refuses to delete one that
             # still saves.

@@ -1,10 +1,10 @@
-class HetznerProviderError(RuntimeError):
-    """Base error for the Hetzner provider."""
+from providers.exceptions import ProviderError, ProviderNotFoundError, ProviderTransportError
 
 
-class HetznerNotFoundError(HetznerProviderError):
-    """The Hetzner API has no such resource."""
+class HetznerProviderError(ProviderError): ...
 
 
-class HetznerTransportError(HetznerProviderError):
-    """Talking to the Hetzner Cloud API failed for transport reasons."""
+class HetznerNotFoundError(ProviderNotFoundError, HetznerProviderError): ...
+
+
+class HetznerTransportError(ProviderTransportError, HetznerProviderError): ...
