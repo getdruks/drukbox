@@ -224,9 +224,10 @@ async def test_build_template_image_runs_the_script_and_snapshots_the_builder(bu
     assert pinned.split()[:2] == host_key["ed25519_public"].split()[:2]
     builder_name = server_kwargs["name"]
     assert server_kwargs["ssh_key_name"] == f"drukbox-{builder_name}"
-    api.power_off.assert_awaited_once_with("12345")
+    timeout = get_settings().template_build_timeout
+    api.power_off.assert_awaited_once_with("12345", timeout=timeout)
     api.create_snapshot.assert_awaited_once_with(
-        "12345", description="python tools", labels={"managed-by": "drukbox"}
+        "12345", description="python tools", labels={"managed-by": "drukbox"}, timeout=timeout
     )
     api.delete_ssh_key.assert_awaited_once_with(f"drukbox-{builder_name}")
     api.delete_server.assert_awaited_once_with("12345")

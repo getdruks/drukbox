@@ -24,7 +24,6 @@ through the standard settings loader.
 | `BOAT_INSTANCE_TYPE` | `default` | `small`, `default`, or `large` |
 | `BOAT_API_TIMEOUT` | `30` | HTTP timeout in seconds |
 | `BOAT_PROVISION_TIMEOUT` | `300` | Readiness timeout in seconds |
-| `BOAT_SNAPSHOT_TIMEOUT` | `1800` | Saved snapshot timeout of a template build in seconds |
 | `BOAT_BOOTSTRAP_SSH_TIMEOUT_SECONDS` | `120` | SSH keyscan timeout in seconds. A template build waits this long for its builder's SSH. |
 | `BOAT_TAILNET` | `false` | Join each host to the tailnet. The host keeps its Boat SSH address. |
 
@@ -87,9 +86,9 @@ A template is a Boat saved snapshot. `POST /templates` with
 
 A failed script fails the template. Its exit status and the end of its
 output are in `last_error`. A snapshot status other than `saving` or `ready`
-fails the template too. `TEMPLATE_BUILD_TIMEOUT` bounds steps 1 and 2.
-`BOAT_SNAPSHOT_TIMEOUT` bounds the save on its own, because Boat refuses to
-delete a snapshot while it saves. A save that fails deletes the snapshot it
+fails the template too. `TEMPLATE_BUILD_TIMEOUT` bounds steps 1 and 2
+together. The save gets the same time again on its own, because Boat refuses
+to delete a snapshot while it saves. A save that fails deletes the snapshot it
 started. A save still running at the timeout stays at Boat, and `last_error`
 names it. A host created from the template boots
 with `from` set to the snapshot name. Deleting the template, or the janitor

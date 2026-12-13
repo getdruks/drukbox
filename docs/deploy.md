@@ -627,7 +627,7 @@ Core, optional:
 | `REGISTRY_USERNAME` | — | Registry user for private image pulls and template pushes. |
 | `REGISTRY_PASSWORD` | — | Registry password or token. |
 | `TEMPLATE_REPOSITORY` | — | Repository path on `REGISTRY_HOST` for template images, with no tag or digest. |
-| `TEMPLATE_BUILD_TIMEOUT` | `3600` | Seconds an unfinished template build may go without a build step before the janitor marks it failed. It must exceed a provider's longest silent step, such as a Hetzner power-off or snapshot, which each wait up to 30 minutes, or the janitor can fail a build mid-snapshot. |
+| `TEMPLATE_BUILD_TIMEOUT` | `3600` | Seconds an unfinished template build may go without a build step before the janitor marks it failed. A Hetzner or Boat build also gives this long to its boot and setup script together, and to each snapshot step. |
 | `TEMPLATE_FAILED_RETENTION` | `86400` | Seconds that failed template records and diagnostics remain before the janitor deletes them. |
 | `TEMPLATE_UNUSED_TTL` | `1209600` | Seconds that an available template remains after its last use, or creation when never used. |
 | `LEASE_DEFAULT_TTL` | `86400` | Lease TTL in seconds for hosts created without an explicit `expires_at`, and the extension applied by an empty `POST /hosts/{id}/renew`. An explicit `expires_at: null` at create time opts out of expiry entirely. |

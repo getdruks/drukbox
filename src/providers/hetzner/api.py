@@ -10,8 +10,6 @@ from .settings import HetznerSettings
 
 _RUN_TO_IP_TIMEOUT_SECONDS = 300
 _RUN_TO_IP_POLL_SECONDS = 3.0
-# A snapshot copies the whole disk, which takes minutes on a large server type.
-_ACTION_TIMEOUT_SECONDS = 1800
 _ACTION_POLL_SECONDS = 5.0
 
 
@@ -126,13 +124,14 @@ class HetznerAPI:
             raise HetznerNotFoundError(f"image {name!r} was not found for {architecture}")
         return str(images["images"][0]["id"])
 
-    async def power_off(self, server_id: str) -> None:
+    async def power_off(self, server_id: str, *, timeout: float) -> None:
         response = await self._request("POST", f"/servers/{server_id}/actions/poweroff")
-        await self._wait_for_action(response["action"]["id"])
+        await self._wait_for_action(response["action"]["id"], timeout)
 
     async def create_snapshot(
-        self, server_id: str, *, description: str, labels: dict[str, str]
+        self, server_id: str, *, description: str, labels: dict[str, str], timeout: float
     ) -> str:
+        """A snapshot copies the whole disk, which takes minutes on a large server type."""
         response = await self._request(
             "POST",
             f"/servers/{server_id}/actions/create_image",
@@ -140,7 +139,7 @@ class HetznerAPI:
         )
         image_id = str(response["image"]["id"])
         try:
-            await self._wait_for_action(response["action"]["id"])
+            await self._wait_for_action(response["action"]["id"], timeout)
         except HetznerTransportError:
             # A failed snapshot would otherwise stay in the project, billed. Hetzner
             # locks one that still runs, and the action's error is the one to report.
@@ -180,8 +179,8 @@ class HetznerAPI:
             await self._client.aclose()
             self._client = None
 
-    async def _wait_for_action(self, action_id: int) -> None:
-        deadline = time.monotonic() + _ACTION_TIMEOUT_SECONDS
+    async def _wait_for_action(self, action_id: int, timeout: float) -> None:
+        deadline = time.monotonic() + timeout
         while True:
             action = (await self._request("GET", f"/actions/{action_id}"))["action"]
             if action["status"] == "success":
@@ -192,7 +191,7 @@ class HetznerAPI:
                 )
             if time.monotonic() >= deadline:
                 raise HetznerTransportError(
-                    f"action {action['command']} did not finish within {_ACTION_TIMEOUT_SECONDS}s"
+                    f"action {action['command']} did not finish within {timeout} seconds"
                 )
             await asyncio.sleep(_ACTION_POLL_SECONDS)
 

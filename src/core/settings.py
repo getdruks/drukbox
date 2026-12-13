@@ -125,9 +125,8 @@ class Settings(BaseSettings):
         validation_alias="TEMPLATE_BUILD_TIMEOUT",
         description=(
             "Seconds an unfinished template build may go without a build step"
-            " before the janitor marks it failed. It must exceed a provider's longest"
-            " silent step, such as a Hetzner power-off or snapshot, which each wait up"
-            " to 30 minutes, or the janitor can fail a build mid-snapshot."
+            " before the janitor marks it failed. A Hetzner or Boat build also gives"
+            " this long to its boot and setup script together, and to each snapshot step."
         ),
     )
     template_failed_retention: int = Field(
