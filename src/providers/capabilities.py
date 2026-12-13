@@ -141,3 +141,9 @@ class TemplateCapability(abc.ABC):
 
     @abc.abstractmethod
     async def delete_template_image(self, image: str) -> None: ...
+
+    async def find_builders(self) -> list[str]:
+        """The names of the machines that builds of this service made at the provider
+        and that still exist, for ``delete_vm``. A build deletes its own, unless its
+        process dies first."""
+        return []

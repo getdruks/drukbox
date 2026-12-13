@@ -142,7 +142,8 @@ class TemplateService:
                     template.provider,
                 )
                 template.status = TemplateStatus.FAILED.value
-                template.last_error = f"{type(exc).__name__}: {exc}"
+                # The error of a failed setup script carries its output, NUL included.
+                template.last_error = f"{type(exc).__name__}: {exc}".replace("\x00", "")
             else:
                 template.image = image
                 template.status = TemplateStatus.AVAILABLE.value

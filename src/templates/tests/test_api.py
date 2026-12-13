@@ -80,6 +80,20 @@ async def test_unexpected_build_crash_is_pollable(client, template_provider):
     assert polled.json()["build_step"] == "running setup script"
 
 
+async def test_a_build_error_is_stored_without_nul(client, template_provider):
+    """Postgres refuses NUL in text, and setup script output can carry it."""
+    template_provider.build_error = OSError("status 1:\nbinary\x00output")
+
+    response = await client.post(
+        "/templates",
+        headers=AUTH_HEADERS,
+        json={"provider": template_provider.name, "setup_script": SETUP_SCRIPT},
+    )
+    polled = await client.get(f"/templates/{response.json()['id']}", headers=AUTH_HEADERS)
+
+    assert polled.json()["last_error"] == "OSError: status 1:\nbinaryoutput"
+
+
 async def test_a_refused_step_write_fails_the_build(client, template_provider):
     """A step the database refuses ends the build failed, not stuck building."""
 

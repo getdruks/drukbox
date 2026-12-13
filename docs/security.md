@@ -197,9 +197,12 @@ quotas and rate limiting in the layer that issues and fronts tokens.
 
 - An admin key or service account token can delete any host. There is no
   second factor for destructive calls — the token is the boundary.
-- Drukbox never opens an SSH session, runs sandbox code, or creates
-  Linux users. Everything past the returned SSH coordinates is the
-  caller's responsibility.
+- Drukbox opens no SSH session to a host and runs no sandbox code.
+  Everything past the returned SSH coordinates is the caller's
+  responsibility. It does open an SSH session to the builder of a Hetzner
+  or Boat template, to run the template's setup script.
+- Drukbox creates a Linux user only on Hetzner, when
+  `HETZNER_SSH_USERNAME` is not `root`. That user has passwordless sudo.
 - `private_key` appearing once in the create response is intentional;
   callers must capture it then, because it is never recoverable later.
 

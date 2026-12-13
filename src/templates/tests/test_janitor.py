@@ -112,6 +112,29 @@ async def test_janitor_fails_a_quiet_build_but_not_one_whose_steps_keep_coming(
     }
 
 
+async def test_janitor_deletes_builders_only_with_no_build_in_flight(
+    template_provider, monkeypatch
+):
+    monkeypatch.setattr(template_provider, "find_builders", AsyncMock(return_value=["builder-1"]))
+    delete_builder = AsyncMock()
+    monkeypatch.setattr(template_provider, "delete_vm", delete_builder)
+    building = await _create_template(
+        provider=template_provider.name,
+        status=TemplateStatus.BUILDING,
+        age=timedelta(0),
+        name="building",
+    )
+
+    await reap_templates()
+    delete_builder.assert_not_awaited()
+
+    async with async_session_factory() as session:
+        (await session.get_one(Template, building.id)).status = TemplateStatus.FAILED.value
+        await session.commit()
+    await reap_templates()
+    delete_builder.assert_awaited_once_with("builder-1")
+
+
 async def test_janitor_reaps_only_failed_templates_past_retention(template_provider):
     settings = get_settings()
     expired = await _create_template(

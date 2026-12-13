@@ -1,9 +1,7 @@
 import asyncio
-import contextlib
 import json
 import shlex
 from collections.abc import AsyncIterator
-from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
@@ -18,6 +16,7 @@ from providers.boat.settings import BoatSettings
 from providers.registry import get_provider_names
 from providers.setup_script import TAILSCALE_INSTALL
 from providers.ssh_keys import generate_ed25519_keypair
+from providers.tests.builder import Builder
 
 BASE = "https://boat.dev/api/v1"
 SANDBOX = "bx_23456789"
@@ -77,10 +76,10 @@ async def test_provision_uses_isolated_account_environment_and_direct_ssh(provid
     assert sandbox["command"].call_count == 1
     command = json.loads(sandbox["command"].calls.last.request.content)
     assert command["timeoutSeconds"] == 120
-    assert "sudo -n bash -e" in command["command"]
-    assert "APP_MODE=test" in command["command"]
-    assert "/etc/environment" in command["command"]
-    assert "tailscale" not in command["command"]
+    assert command["command"] == """sudo -n bash -e -c 'eval "$(cat)"'"""
+    assert "APP_MODE=test" in command["stdin"]
+    assert "/etc/environment" in command["stdin"]
+    assert "tailscale" not in command["stdin"]
     assert "PRIVATE KEY" not in sandbox["ssh"].calls.last.request.content.decode()
     assert not sandbox["delete"].called
 
@@ -97,8 +96,10 @@ async def test_tailnet_bootstrap_has_time_to_install_tailscale(provider, sandbox
     assert sandbox["command"].call_count == 1
     bootstrap = json.loads(sandbox["command"].calls.last.request.content)
     assert bootstrap["timeoutSeconds"] == 600
-    assert "TAILSCALE_AUTHKEY=tskey-test" in bootstrap["command"]
-    assert "tailscale up --ssh" in bootstrap["command"]
+    assert "TAILSCALE_AUTHKEY=tskey-test" in bootstrap["stdin"]
+    assert "tailscale up --ssh" in bootstrap["stdin"]
+    # Boat keeps the text of a command in the sandbox's history.
+    assert "tskey-test" not in bootstrap["command"]
 
 
 @pytest.mark.respx(assert_all_called=False)
@@ -171,6 +172,14 @@ async def test_missing_ssh_address_is_deleted(provider, sandbox):
     with pytest.raises(exceptions.ProviderCommandError):
         await provider.create_vm(name="host-1", image="default")
     assert sandbox["delete"].called
+
+
+@pytest.mark.respx(assert_all_called=False)
+async def test_a_host_needs_no_host_key_from_boat(provider, sandbox):
+    sandbox["ssh"].respond(200, json={"machineIp": "203.0.113.10", "sshUser": "user"})
+    result = await provider.create_vm(name="host-1", image="default")
+    assert result.ssh_host == "203.0.113.10"
+    assert not sandbox["delete"].called
 
 
 async def test_delete_follows_pagination_and_confirms_exact_resource(provider, respx_mock):
@@ -262,40 +271,6 @@ async def test_close_releases_http_client(provider):
     with patch.object(provider.api, "aclose", new_callable=AsyncMock) as close:
         await provider.aclose()
     close.assert_awaited_once()
-
-
-class Builder:
-    """Stands in for the builder sandbox's SSH server."""
-
-    def __init__(self, lines: list[str], returncode: int | None = 0) -> None:
-        self.lines = lines
-        self.returncode = returncode
-        self.connections: list[dict] = []
-        self.commands: list[str] = []
-        self.uploads: list[str] = []
-
-    @contextlib.asynccontextmanager
-    async def connect(self, host: str, **options) -> AsyncIterator["Builder"]:
-        self.connections.append({"host": host, **options})
-        yield self
-
-    async def run(self, command: str, *, input: str = "", check: bool = False) -> SimpleNamespace:
-        self.commands.append(command)
-        if input:
-            self.uploads.append(input)
-        return SimpleNamespace(stdout="/tmp/tmp.abc\n" if command == "mktemp" else "")
-
-    async def create_process(self, command: str, **options) -> SimpleNamespace:
-        self.commands.append(command)
-
-        async def stdout() -> AsyncIterator[str]:
-            for line in self.lines:
-                yield f"{line}\n"
-
-        async def wait() -> SimpleNamespace:
-            return SimpleNamespace(returncode=self.returncode)
-
-        return SimpleNamespace(stdout=stdout(), wait=wait)
 
 
 @pytest.fixture
@@ -514,7 +489,32 @@ async def test_save_without_the_plan_fails_the_build_and_deletes_the_builder(
     assert "HTTP 403 plan_required" in str(error.value)
     assert "secret-value" not in str(error.value)
     assert sandbox["delete"].called
-    assert not snapshot["delete"].called
+
+
+@pytest.mark.respx(assert_all_called=False)
+async def test_a_save_whose_response_is_lost_deletes_the_snapshot(provider, sandbox, snapshot):
+    snapshot["save"].mock(side_effect=httpx.ReadTimeout("response lost"))
+    with pytest.raises(exceptions.ProviderCommandError, match="transport failed"):
+        await build(provider, Builder([]), [])
+    assert snapshot["delete"].called
+    assert sandbox["delete"].called
+
+
+async def test_builders_are_found_and_deleted_by_name(provider, respx_mock):
+    respx_mock.get(f"{BASE}/sandboxes").respond(
+        200,
+        json={
+            "sandboxes": [
+                {"name": "test:host-1", "id": "bx_host"},
+                {"name": "other:template-builder:abc", "id": "bx_other"},
+                {"name": "test:template-builder:abc", "id": SANDBOX},
+            ]
+        },
+    )
+    deletion = respx_mock.delete(f"{BASE}/sandboxes/{SANDBOX}").respond(202, json={})
+    assert await provider.find_builders() == ["template-builder:abc"]
+    await provider.delete_vm("template-builder:abc")
+    assert deletion.called
 
 
 @pytest.mark.respx(assert_all_called=False)

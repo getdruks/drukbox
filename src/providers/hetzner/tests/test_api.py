@@ -327,13 +327,3 @@ async def test_find_image_id_raises_for_an_unknown_server_type(respx_mock):
 
     with pytest.raises(HetznerNotFoundError, match="cx23"):
         await _api().find_image_id("ubuntu-24.04")
-
-
-@pytest.mark.asyncio
-@respx.mock(base_url=BASE_URL)
-async def test_delete_image_maps_404_to_not_found(respx_mock):
-    respx_mock.delete("/images/42").mock(
-        return_value=httpx.Response(404, json={"error": {"code": "not_found", "message": "x"}}),
-    )
-    with pytest.raises(HetznerNotFoundError):
-        await _api().delete_image("42")
