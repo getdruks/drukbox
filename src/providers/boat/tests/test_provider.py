@@ -390,6 +390,17 @@ async def test_failed_save_fails_the_build_and_deletes_the_builder(provider, san
 
 
 @pytest.mark.respx(assert_all_called=False)
+async def test_a_failed_poll_does_not_fail_the_save(provider, sandbox, snapshot):
+    snapshot["get"].mock(
+        side_effect=[
+            httpx.Response(503, json={}),
+            httpx.Response(200, json={"snapshot": {"status": "ready"}}),
+        ]
+    )
+    assert (await build(provider, Builder([]), [])).startswith("test-node-tools-")
+
+
+@pytest.mark.respx(assert_all_called=False)
 async def test_a_save_still_running_at_the_timeout_fails_the_build(provider, sandbox, snapshot):
     provider.api.settings.snapshot_timeout = 0.01
     snapshot["get"].mock(return_value=httpx.Response(200, json={"snapshot": {"status": "saving"}}))

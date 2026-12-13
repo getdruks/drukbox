@@ -21,7 +21,7 @@ from providers.setup_script import connect_to_builder, set_up_builder
 from providers.ssh_keys import generate_ed25519_keypair
 
 from .api import HetznerAPI
-from .exceptions import HetznerNotFoundError, HetznerProviderError
+from .exceptions import HetznerProviderError
 from .settings import HetznerSettings
 
 
@@ -80,10 +80,7 @@ class HetznerProvider(VMProvider, TemplateCapability):
         key_name = f"drukbox-{name}"
         private_key, public_key = generate_ed25519_keypair()
         labels = {"managed-by": self._service_label, "drukbox-host-name": name}
-        try:
-            await self.api.ensure_ssh_key(name=key_name, public_key=public_key, labels=labels)
-        except HetznerProviderError as exc:
-            raise ProviderTransportError(str(exc)) from exc
+        await self.api.ensure_ssh_key(name=key_name, public_key=public_key, labels=labels)
 
         user_data = environment.get_cloud_init(setup_script or "", env)
         username = self.settings.ssh_username
@@ -115,20 +112,15 @@ class HetznerProvider(VMProvider, TemplateCapability):
                 user_data=user_data,
                 labels=labels,
             )
-        except HetznerProviderError as exc:
+        except HetznerProviderError:
             await self.api.delete_ssh_key(key_name)
-            raise ProviderTransportError(str(exc)) from exc
-
-        try:
-            ssh_host = await self.api.wait_for_running_with_ip(server_id)
-        except HetznerProviderError as exc:
-            raise ProviderTransportError(str(exc)) from exc
+            raise
 
         return VMCreateResult(
             provider_id=server_id,
             name=name,
             ssh_port=22,
-            ssh_host=ssh_host,
+            ssh_host=await self.api.wait_for_running_with_ip(server_id),
             ssh_username=username,
             private_key=private_key,
         )
@@ -136,23 +128,17 @@ class HetznerProvider(VMProvider, TemplateCapability):
     async def delete_vm(self, name: str) -> None:
         # The key goes first, since an earlier teardown can have deleted the server
         # and left the key. A missing server is the only not-found signal.
-        try:
-            await self.api.delete_ssh_key(f"drukbox-{name}")
-            server_id = await self.api.find_server_id_by_name(name)
-            if not server_id:
-                raise ProviderNotFoundError(f"hetzner VM '{name}' was not found")
-            await self.api.delete_server(server_id)
-        except HetznerProviderError as exc:
-            raise ProviderTransportError(str(exc)) from exc
+        await self.api.delete_ssh_key(f"drukbox-{name}")
+        server_id = await self.api.find_server_id_by_name(name)
+        if not server_id:
+            raise ProviderNotFoundError(f"hetzner VM '{name}' was not found")
+        await self.api.delete_server(server_id)
 
     async def refresh_base_image(self, image: str) -> str:
         # An id names one image already.
         if image.isdigit():
             return image
-        try:
-            return await self.api.find_image_id(image)
-        except HetznerProviderError as exc:
-            raise ProviderTransportError(str(exc)) from exc
+        return await self.api.find_image_id(image)
 
     async def build_template_image(
         self,
@@ -230,8 +216,6 @@ class HetznerProvider(VMProvider, TemplateCapability):
             raise ProviderCommandError(
                 f"template build exceeded the {timeout}-second build timeout"
             ) from exc
-        except HetznerProviderError as exc:
-            raise ProviderTransportError(str(exc)) from exc
         except (OSError, asyncssh.Error) as exc:
             raise ProviderTransportError(f"SSH to template builder {name} failed: {exc}") from exc
         finally:
@@ -240,20 +224,12 @@ class HetznerProvider(VMProvider, TemplateCapability):
                 await self.delete_vm(name)
 
     async def find_builders(self) -> list[str]:
-        try:
-            return await self.api.find_server_names(
-                f"managed-by={self._service_label},drukbox-template-builder"
-            )
-        except HetznerProviderError as exc:
-            raise ProviderTransportError(str(exc)) from exc
+        return await self.api.find_server_names(
+            f"managed-by={self._service_label},drukbox-template-builder"
+        )
 
     async def delete_template_image(self, image: str) -> None:
-        try:
-            await self.api.delete_image(image)
-        except HetznerNotFoundError as exc:
-            raise ProviderNotFoundError(f"hetzner snapshot '{image}' was not found") from exc
-        except HetznerProviderError as exc:
-            raise ProviderTransportError(str(exc)) from exc
+        await self.api.delete_image(image)
 
     async def aclose(self) -> None:
         await self.api.aclose()
