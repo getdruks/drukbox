@@ -25,7 +25,7 @@ through the standard settings loader.
 | `BOAT_API_TIMEOUT` | `30` | HTTP timeout in seconds |
 | `BOAT_PROVISION_TIMEOUT` | `300` | Readiness timeout in seconds |
 | `BOAT_SNAPSHOT_TIMEOUT` | `1800` | Saved snapshot timeout of a template build in seconds |
-| `BOAT_BOOTSTRAP_SSH_TIMEOUT_SECONDS` | `120` | SSH keyscan timeout in seconds |
+| `BOAT_BOOTSTRAP_SSH_TIMEOUT_SECONDS` | `120` | SSH keyscan timeout in seconds. A template build waits this long for its builder's SSH. |
 | `BOAT_TAILNET` | `false` | Join each host to the tailnet. The host keeps its Boat SSH address. |
 
 `instance_type` in a host request overrides `BOAT_INSTANCE_TYPE`.
@@ -79,19 +79,19 @@ A template is a Boat saved snapshot. `POST /templates` with
 3. It saves the builder under a name made from `SERVICE_LABEL`, the
    template label, and a hash of the base image and the setup script. It
    polls the snapshot until Boat reports it `ready`.
-4. It deletes the builder, also when the build fails. A builder that a
-   timeout interrupted before Boat returned its ID is found by its name,
-   `SERVICE_LABEL:template-builder:<id>`. A failed deletion is logged with
-   that name. A build whose process dies leaves its builder behind. The
-   janitor deletes every builder once no Boat build is in flight.
+4. It deletes the builder, also when the build fails. A builder whose
+   create response was lost is found by its name,
+   `SERVICE_LABEL:template-builder:<id>`. A deletion that fails, or a build
+   whose process dies, leaves the builder behind. The janitor deletes every
+   builder once no Boat build is in flight.
 
 A failed script fails the template. Its exit status and the end of its
 output are in `last_error`. A snapshot status other than `saving` or `ready`
 fails the template too. `TEMPLATE_BUILD_TIMEOUT` bounds steps 1 and 2.
 `BOAT_SNAPSHOT_TIMEOUT` bounds the save on its own, because Boat refuses to
 delete a snapshot while it saves. A save that fails deletes the snapshot it
-started. A save still running at the timeout may be left behind; Drukbox
-logs its name. A host created from the template boots
+started. A save still running at the timeout stays at Boat, and `last_error`
+names it. A host created from the template boots
 with `from` set to the snapshot name. Deleting the template, or the janitor
 reaping it, deletes the saved snapshot. A snapshot that is already gone
 counts as deleted.

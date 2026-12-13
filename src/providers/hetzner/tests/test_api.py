@@ -17,7 +17,6 @@ def _api() -> HetznerAPI:
     )
 
 
-@pytest.mark.asyncio
 @respx.mock(base_url=BASE_URL)
 async def test_ensure_ssh_key_creates_when_absent(respx_mock):
     respx_mock.get("/ssh_keys").mock(return_value=httpx.Response(200, json={"ssh_keys": []}))
@@ -31,7 +30,6 @@ async def test_ensure_ssh_key_creates_when_absent(respx_mock):
     assert create.calls.last.request.headers["authorization"] == "Bearer token"
 
 
-@pytest.mark.asyncio
 @respx.mock(base_url=BASE_URL, assert_all_called=False)
 async def test_ensure_ssh_key_reuses_existing(respx_mock):
     respx_mock.get("/ssh_keys").mock(
@@ -44,7 +42,6 @@ async def test_ensure_ssh_key_reuses_existing(respx_mock):
     assert not create.called
 
 
-@pytest.mark.asyncio
 @respx.mock(base_url=BASE_URL)
 async def test_create_server_posts_body_and_returns_id(respx_mock):
     route = respx_mock.post("/servers").mock(
@@ -66,7 +63,6 @@ async def test_create_server_posts_body_and_returns_id(respx_mock):
     assert b'"image":"ubuntu-24.04"' in body
 
 
-@pytest.mark.asyncio
 @respx.mock(base_url=BASE_URL)
 async def test_create_server_prefers_explicit_server_type(respx_mock):
     route = respx_mock.post("/servers").mock(
@@ -85,7 +81,6 @@ async def test_create_server_prefers_explicit_server_type(respx_mock):
     assert b'"server_type":"cx33"' in route.calls.last.request.read()
 
 
-@pytest.mark.asyncio
 @respx.mock(base_url=BASE_URL)
 async def test_create_server_omits_user_data_when_empty(respx_mock):
     route = respx_mock.post("/servers").mock(
@@ -98,7 +93,6 @@ async def test_create_server_omits_user_data_when_empty(respx_mock):
     assert b"user_data" not in route.calls.last.request.read()
 
 
-@pytest.mark.asyncio
 @respx.mock(base_url=BASE_URL)
 async def test_wait_for_running_with_ip_polls_until_running(respx_mock):
     respx_mock.get("/servers/5").mock(
@@ -116,14 +110,12 @@ async def test_wait_for_running_with_ip_polls_until_running(respx_mock):
     assert await _api().wait_for_running_with_ip("5") == "203.0.113.9"
 
 
-@pytest.mark.asyncio
 @respx.mock(base_url=BASE_URL)
 async def test_find_server_id_by_name_returns_none_when_absent(respx_mock):
     respx_mock.get("/servers").mock(return_value=httpx.Response(200, json={"servers": []}))
     assert not await _api().find_server_id_by_name("sb-missing")
 
 
-@pytest.mark.asyncio
 @respx.mock(base_url=BASE_URL)
 async def test_delete_server_swallows_404(respx_mock):
     respx_mock.delete("/servers/7").mock(
@@ -132,7 +124,6 @@ async def test_delete_server_swallows_404(respx_mock):
     await _api().delete_server("7")  # must not raise
 
 
-@pytest.mark.asyncio
 @respx.mock(base_url=BASE_URL)
 async def test_request_maps_4xx_to_transport_error(respx_mock):
     respx_mock.get("/servers").mock(
@@ -144,7 +135,6 @@ async def test_request_maps_4xx_to_transport_error(respx_mock):
         await _api().find_server_id_by_name("sb")
 
 
-@pytest.mark.asyncio
 @respx.mock(base_url=BASE_URL)
 async def test_request_maps_404_to_not_found(respx_mock):
     respx_mock.get("/servers/3").mock(
@@ -154,7 +144,6 @@ async def test_request_maps_404_to_not_found(respx_mock):
         await _api().wait_for_running_with_ip("3")
 
 
-@pytest.mark.asyncio
 @respx.mock(base_url=BASE_URL)
 async def test_count_servers_reads_total_entries(respx_mock):
     respx_mock.get("/servers").mock(
@@ -165,7 +154,6 @@ async def test_count_servers_reads_total_entries(respx_mock):
     assert await _api().count_servers() == 4
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("public_net", [{}, None, {"ipv4": None}, {"ipv4": {"ip": None}}])
 @respx.mock(base_url=BASE_URL)
 async def test_wait_for_running_with_ip_raises_when_running_without_ipv4(
@@ -184,7 +172,6 @@ async def test_wait_for_running_with_ip_raises_when_running_without_ipv4(
         await _api().wait_for_running_with_ip("5")
 
 
-@pytest.mark.asyncio
 @respx.mock(base_url=BASE_URL)
 async def test_delete_ssh_key_swallows_404_delete_race(respx_mock):
     # The key is listed by GET but already gone by DELETE (404 race); that must
@@ -199,7 +186,6 @@ async def test_delete_ssh_key_swallows_404_delete_race(respx_mock):
     await _api().delete_ssh_key("drukbox-sb")  # must not raise
 
 
-@pytest.mark.asyncio
 @respx.mock(base_url=BASE_URL)
 async def test_find_image_id_picks_the_server_type_architecture(respx_mock):
     respx_mock.get("/server_types", params={"name": "cx23"}).mock(
@@ -215,7 +201,6 @@ async def test_find_image_id_picks_the_server_type_architecture(respx_mock):
     )
 
 
-@pytest.mark.asyncio
 @respx.mock(base_url=BASE_URL)
 async def test_find_image_id_raises_when_no_image_has_the_name(respx_mock):
     respx_mock.get("/server_types").mock(
@@ -227,7 +212,6 @@ async def test_find_image_id_raises_when_no_image_has_the_name(respx_mock):
         await _api().find_image_id("ubuntu-99.04")
 
 
-@pytest.mark.asyncio
 @respx.mock(base_url=BASE_URL)
 async def test_power_off_waits_for_the_action(respx_mock, monkeypatch):
     monkeypatch.setattr("providers.hetzner.api._ACTION_POLL_SECONDS", 0)
@@ -246,7 +230,6 @@ async def test_power_off_waits_for_the_action(respx_mock, monkeypatch):
     assert action.call_count == 2
 
 
-@pytest.mark.asyncio
 @respx.mock(base_url=BASE_URL)
 async def test_create_snapshot_returns_image_id_once_the_action_succeeds(respx_mock):
     route = respx_mock.post("/servers/5/actions/create_image").mock(
@@ -268,7 +251,6 @@ async def test_create_snapshot_returns_image_id_once_the_action_succeeds(respx_m
     )
 
 
-@pytest.mark.asyncio
 @respx.mock(base_url=BASE_URL)
 async def test_create_snapshot_raises_when_the_action_fails(respx_mock):
     respx_mock.post("/servers/5/actions/create_image").mock(
@@ -295,7 +277,6 @@ async def test_create_snapshot_raises_when_the_action_fails(respx_mock):
     assert delete.called
 
 
-@pytest.mark.asyncio
 @respx.mock(base_url=BASE_URL)
 async def test_create_snapshot_deletes_a_stalled_snapshot(respx_mock, monkeypatch):
     monkeypatch.setattr("providers.hetzner.api._ACTION_TIMEOUT_SECONDS", 0)
@@ -318,7 +299,6 @@ async def test_create_snapshot_deletes_a_stalled_snapshot(respx_mock, monkeypatc
     assert delete.called
 
 
-@pytest.mark.asyncio
 @respx.mock(base_url=BASE_URL)
 async def test_find_image_id_raises_for_an_unknown_server_type(respx_mock):
     respx_mock.get("/server_types").mock(

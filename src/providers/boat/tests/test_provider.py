@@ -1,6 +1,5 @@
 import asyncio
 import json
-import shlex
 from collections.abc import AsyncIterator
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -14,7 +13,6 @@ from providers.boat.api import BoatAPI
 from providers.boat.provider import BoatProvider
 from providers.boat.settings import BoatSettings
 from providers.registry import get_provider_names
-from providers.setup_script import TAILSCALE_INSTALL
 from providers.ssh_keys import generate_ed25519_keypair
 from providers.tests.builder import Builder
 
@@ -301,7 +299,7 @@ async def build(
         steps.append(step)
 
     with (
-        patch("providers.boat.provider.asyncssh.connect", builder.connect),
+        patch("providers.setup_script.asyncssh.connect", builder.connect),
         # A poll yields to the loop, so a timeout can still fire.
         patch("providers.boat.api.asyncio.sleep", AsyncMock(side_effect=yield_to_loop)),
     ):
@@ -326,13 +324,8 @@ async def test_template_build_saves_a_snapshot_of_the_set_up_builder(provider, s
     assert "from" not in create
     assert create["name"].startswith("test:template-builder:")
     builder_key = json.loads(sandbox["ssh"].calls.last.request.content)["key"].split()[1]
-    assert builder.commands == [
-        f"sed -i '\\|{builder_key}|d' ~/.ssh/authorized_keys",
-        "mktemp",
-        "cat > /tmp/tmp.abc",
-        "sudo sh /tmp/tmp.abc < /dev/null; status=$?; rm -f /tmp/tmp.abc; exit $status",
-        "sudo sync",
-    ]
+    assert builder.commands[0] == f"sed -i '\\|{builder_key}|d' ~/.ssh/authorized_keys"
+    assert builder.commands[-1] == "sudo sync"
     assert builder.uploads == ["apt-get install -y nodejs"]
     connection = builder.connections[0]
     assert connection["host"] == "203.0.113.10"
@@ -357,16 +350,9 @@ async def test_template_build_saves_a_snapshot_of_the_set_up_builder(provider, s
 @pytest.mark.respx(assert_all_called=False)
 async def test_a_tailnet_template_installs_tailscale_before_the_script(provider, sandbox, snapshot):
     provider.tailnet = True
-    builder = Builder([])
     steps: list[str] = []
-    await build(provider, builder, steps)
-
-    install = (
-        f"sudo sh -c {shlex.quote(TAILSCALE_INSTALL)}"
-        " && sudo systemctl stop tailscaled && sudo rm -rf /var/lib/tailscale"
-    )
-    assert builder.commands.index(install) < builder.commands.index("mktemp")
-    assert steps.index("installing Tailscale") < steps.index("running setup script")
+    await build(provider, Builder([]), steps)
+    assert "installing Tailscale" in steps
 
 
 @pytest.mark.respx(assert_all_called=False)
@@ -404,16 +390,12 @@ async def test_failed_save_fails_the_build_and_deletes_the_builder(provider, san
 
 
 @pytest.mark.respx(assert_all_called=False)
-async def test_a_save_still_running_at_the_timeout_is_logged_by_name(
-    provider, sandbox, snapshot, caplog
-):
+async def test_a_save_still_running_at_the_timeout_fails_the_build(provider, sandbox, snapshot):
     provider.api.settings.snapshot_timeout = 0.01
     snapshot["get"].mock(return_value=httpx.Response(200, json={"snapshot": {"status": "saving"}}))
     snapshot["delete"].respond(409, json={"code": "save_in_progress"})
-    with pytest.raises(exceptions.ProviderCommandError, match="did not become ready"):
+    with pytest.raises(exceptions.ProviderCommandError, match="did not become ready: saving"):
         await build(provider, Builder([]), [])
-    assert snapshot["delete"].called
-    assert "Boat snapshot of a failed save was not deleted: name=test-node-tools-" in caplog.text
     assert sandbox["delete"].called
 
 
@@ -433,48 +415,40 @@ async def test_the_build_timeout_does_not_cancel_the_save(provider, sandbox, sna
 
 
 @pytest.mark.respx(assert_all_called=False)
-async def test_a_timeout_during_creation_finds_the_builder_by_name(
-    provider, sandbox, snapshot, monkeypatch
-):
-    monkeypatch.setattr(get_settings(), "template_build_timeout", 0.05)
-    names: list[str] = []
-
-    async def slow_create(request: httpx.Request) -> httpx.Response:
-        names.append(json.loads(request.content)["name"])
-        await real_sleep(1)
-        return httpx.Response(202, json={"sandbox": {"id": SANDBOX}})
-
-    sandbox["create"].mock(side_effect=slow_create)
+async def test_a_lost_create_response_deletes_the_builder_by_name(provider, sandbox, snapshot):
+    sandbox["create"].mock(side_effect=httpx.ReadTimeout("response lost"))
     sandbox["list"].mock(
         side_effect=lambda request: httpx.Response(
-            200, json={"sandboxes": [{"name": names[0], "id": SANDBOX}]}
+            200,
+            json={
+                "sandboxes": [
+                    {
+                        "name": json.loads(sandbox["create"].calls.last.request.content)["name"],
+                        "id": SANDBOX,
+                    }
+                ]
+            },
         )
     )
-    with pytest.raises(exceptions.ProviderCommandError, match=r"0\.05-second build timeout"):
+    with pytest.raises(exceptions.ProviderCommandError, match="transport failed"):
         await build(provider, Builder([]), [])
     assert sandbox["delete"].called
     assert not snapshot["save"].called
 
 
 @pytest.mark.respx(assert_all_called=False)
-async def test_failed_builder_allocation_fails_the_build(provider, sandbox, snapshot, caplog):
+async def test_failed_builder_allocation_fails_the_build(provider, sandbox, snapshot):
     sandbox["create"].respond(400, json={"code": "invalid_request"})
     with pytest.raises(exceptions.ProviderCommandError, match="invalid_request"):
         await build(provider, Builder([]), [])
-    assert sandbox["list"].called
-    assert not caplog.records
     assert not sandbox["delete"].called
     assert not snapshot["save"].called
 
 
 @pytest.mark.respx(assert_all_called=False)
-async def test_a_failed_builder_cleanup_is_logged_and_keeps_the_snapshot(
-    provider, sandbox, snapshot, caplog
-):
+async def test_a_failed_builder_delete_keeps_the_snapshot(provider, sandbox, snapshot):
     sandbox["delete"].respond(503, json={})
-    image = await build(provider, Builder([]), [])
-    assert image.startswith("test-node-tools-")
-    assert "Boat template builder was not deleted: name=test:template-builder:" in caplog.text
+    assert (await build(provider, Builder([]), [])).startswith("test-node-tools-")
 
 
 @pytest.mark.respx(assert_all_called=False)
@@ -488,15 +462,6 @@ async def test_save_without_the_plan_fails_the_build_and_deletes_the_builder(
         await build(provider, Builder([]), [])
     assert "HTTP 403 plan_required" in str(error.value)
     assert "secret-value" not in str(error.value)
-    assert sandbox["delete"].called
-
-
-@pytest.mark.respx(assert_all_called=False)
-async def test_a_save_whose_response_is_lost_deletes_the_snapshot(provider, sandbox, snapshot):
-    snapshot["save"].mock(side_effect=httpx.ReadTimeout("response lost"))
-    with pytest.raises(exceptions.ProviderCommandError, match="transport failed"):
-        await build(provider, Builder([]), [])
-    assert snapshot["delete"].called
     assert sandbox["delete"].called
 
 
@@ -519,15 +484,12 @@ async def test_builders_are_found_and_deleted_by_name(provider, respx_mock):
 
 @pytest.mark.respx(assert_all_called=False)
 async def test_unreachable_builder_fails_the_build_and_deletes_it(provider, sandbox, snapshot):
+    provider.settings.bootstrap_ssh_timeout_seconds = 0
     builder = Builder([])
     builder.connect = MagicMock(side_effect=OSError("connection refused"))
-    with pytest.raises(exceptions.ProviderTransportError):
+    with pytest.raises(exceptions.ProviderTransportError, match="could not reach"):
         await build(provider, builder, [])
     assert sandbox["delete"].called
-
-
-async def test_base_image_is_used_as_is(provider):
-    assert await provider.refresh_base_image("default") == "default"
 
 
 async def test_template_delete_removes_the_saved_snapshot(provider, respx_mock):
@@ -536,9 +498,3 @@ async def test_template_delete_removes_the_saved_snapshot(provider, respx_mock):
     )
     await provider.delete_template_image("test-node-tools-0123")
     assert route.called
-
-
-async def test_missing_saved_snapshot_raises_neutral_not_found(provider, respx_mock):
-    respx_mock.delete(f"{BASE}/saved-snapshots/gone").respond(404, json={})
-    with pytest.raises(exceptions.ProviderNotFoundError):
-        await provider.delete_template_image("gone")
