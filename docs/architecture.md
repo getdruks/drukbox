@@ -207,6 +207,11 @@ builds the same record again, and its `last_error` stays until that build
 ends. A pull or store failure returns `502`; a provider without template
 support returns `400`.
 
+A build runs in the API process and ends with it. When the API starts, it
+builds each template again that is still `building`. Run one API process for
+each database, and stop the old one before you start the new one. A second one
+would build the templates of the first.
+
 Templates outlive hosts. Each provider owns these operations through
 `TemplateCapability`. Image pulls and store loads finish before the create
 response, so callers must allow enough time for a base image download.

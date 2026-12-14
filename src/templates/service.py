@@ -3,7 +3,7 @@ import logging
 import uuid
 from datetime import timedelta
 
-from sqlalchemy import ColumnElement, and_, func, or_, select
+from sqlalchemy import ColumnElement, and_, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -105,6 +105,19 @@ class TemplateService:
             await self.session.commit()
             return winner, True
         return winner, False
+
+    async def claim_unfinished_builds(self) -> list[uuid.UUID]:
+        """The templates whose build died with the process that ran it. Each one counts
+        as started now, so that the janitor gives it the whole build timeout."""
+        result = await self.session.execute(
+            update(Template)
+            .where(Template.status == TemplateStatus.BUILDING.value)
+            .values(build_step="", updated_at=utc_now())
+            .returning(Template.id)
+        )
+        template_ids = list(result.scalars())
+        await self.session.commit()
+        return template_ids
 
     async def build(self, template_id: uuid.UUID) -> None:
         async with async_session_factory() as session:

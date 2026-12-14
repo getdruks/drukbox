@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import os
 from collections.abc import AsyncIterator
@@ -7,7 +8,7 @@ from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
-from core.database import close_database
+from core.database import async_session_factory, close_database
 from core.exceptions import AppException
 from diagnostics.api import router as diagnostics_router
 from hosts.api import router as hosts_router
@@ -16,6 +17,7 @@ from networking.tailscale import Tailscale
 from providers.registry import iter_initialized_vm_providers
 from service_accounts.api import router as service_accounts_router
 from templates.api import router as templates_router
+from templates.service import TemplateService
 
 _log_level = getattr(logging, os.environ.get("LOG_LEVEL", "INFO").upper(), logging.INFO)
 
@@ -43,9 +45,19 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # of paying both per request. Without a tailnet the slot stays None.
     tailscale = Tailscale.from_settings()
     app.state.tailscale = tailscale
+    # The claim ends before the first request, so it never takes a build that a request starts.
+    async with async_session_factory() as session:
+        templates = TemplateService(session)
+        unfinished = await templates.claim_unfinished_builds()
+    # Without return_exceptions, the first build to end would hide the others from the shutdown.
+    builds = asyncio.gather(
+        *(templates.build(template_id) for template_id in unfinished), return_exceptions=True
+    )
     try:
         yield
     finally:
+        builds.cancel()
+        await asyncio.gather(builds, return_exceptions=True)
         if tailscale:
             await tailscale.aclose()
         for vm_provider in iter_initialized_vm_providers():

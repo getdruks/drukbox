@@ -2,13 +2,16 @@ import asyncio
 import hashlib
 import uuid
 from datetime import UTC, datetime, timedelta
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from fastapi import FastAPI
 from sqlalchemy import event, func, select
 from sqlalchemy.exc import IntegrityError
 from uuid6 import uuid7
 
+from api.app import lifespan
 from core.database import async_session_factory
 from providers import registry as registry_module
 from providers.base import VMProvider
@@ -247,6 +250,52 @@ async def test_create_race_without_winner_returns_typed_conflict(monkeypatch, te
         )
 
     create_session.rollback.assert_awaited_once()
+
+
+async def test_a_build_that_died_with_its_process_runs_again_at_the_next_start(template_provider):
+    template = await create_template_record(
+        provider=template_provider.name,
+        status=TemplateStatus.BUILDING.value,
+    )
+
+    async with asyncio.timeout(5), lifespan(FastAPI()):
+        while template.status == TemplateStatus.BUILDING.value:
+            async with async_session_factory() as session:
+                template = await session.get_one(Template, template.id)
+
+    assert template.status == TemplateStatus.AVAILABLE.value
+    assert template_provider.built == [(template.base_image_ref, SETUP_SCRIPT, "")]
+
+
+async def test_shutdown_lets_every_restarted_build_clean_up_first(template_provider, monkeypatch):
+    events: list[str] = []
+
+    async def build(*, label: str, **_: Any) -> str:
+        events.append("started")
+        try:
+            return await asyncio.Future()
+        finally:
+            await asyncio.sleep(float(label))
+            events.append("cleaned up")
+
+    async def aclose() -> None:
+        events.append("provider closed")
+
+    monkeypatch.setattr(template_provider, "build_template_image", build)
+    monkeypatch.setattr(template_provider, "aclose", aclose)
+    for cleanup_seconds in ("0", "0.1"):
+        await create_template_record(
+            provider=template_provider.name,
+            status=TemplateStatus.BUILDING.value,
+            base_image=f"stub:{cleanup_seconds}",
+            label=cleanup_seconds,
+        )
+
+    async with asyncio.timeout(5), lifespan(FastAPI()):
+        while len(events) < 2:
+            await asyncio.sleep(0)
+
+    assert events == ["started", "started", "cleaned up", "cleaned up", "provider closed"]
 
 
 async def test_get_template_returns_not_found(client):
