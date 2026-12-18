@@ -108,7 +108,10 @@ a provider into the contract?*
 `201 Created` with the active host, or `502 Bad Gateway` with the row
 left in `error` state. When the issuer refuses a secret, the response is
 `422` with its reason, not `502`. A retry gets the same answer until a person
-acts. States live in `hosts.models.HostStatus`:
+acts. When the VM provider is unavailable for a moment, such as a `5xx` or a
+dropped connection from exe.dev, the response is `503` with `Retry-After`. The
+caller asks again with the same `Idempotency-Key`, and a new host replaces the
+failed one. States live in `hosts.models.HostStatus`:
 `provisioning → creating_network → creating_vm → bootstrapping →
 active`, with `error` as the terminal failure.
 

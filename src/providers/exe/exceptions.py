@@ -4,6 +4,7 @@ from providers.exceptions import (
     ProviderError,
     ProviderNotFoundError,
     ProviderTransportError,
+    ProviderUnavailableError,
 )
 
 
@@ -16,6 +17,10 @@ class ExeAuthError(ProviderAuthError, ExeAPIError):
 
 
 class ExeResponseError(ProviderTransportError, ExeAPIError):
+    pass
+
+
+class ExeUnavailableError(ProviderUnavailableError, ExeResponseError):
     pass
 
 

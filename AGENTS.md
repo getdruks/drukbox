@@ -146,7 +146,9 @@ Lifecycle states are defined in `hosts.models.HostStatus`:
 credentials, ask the VM provider to create the VM, poll the Tailscale API for
 the new device by hostname, capture its device ID, ssh-keyscan the host,
 mark it `active`, and return `201 Created`. If any step errors, the host row
-is left in `error` state and the response is `502 Bad Gateway`.
+is left in `error` state and the response is `502 Bad Gateway`. When the VM
+provider is unavailable for a moment (`ProviderUnavailableError`), the response
+is `503` with `Retry-After` instead.
 
 The effective host image is captured on the host record at creation time. If
 `POST /hosts` omits `image`, store `EXE_DEFAULT_IMAGE`; provisioning must use the
