@@ -613,6 +613,10 @@ class HostService:
                 memory_gb=host.memory_gb,
                 egress=Egress(host.egress),
             )
+        except provider_exceptions.ProviderUnavailableError as exc:
+            # The caller asks again later, and a new host replaces this one.
+            await self.mark_failed(host, exc)
+            raise exceptions.ProviderUnavailableError(str(exc)) from exc
         except provider_exceptions.ProviderError as exc:
             await self.mark_failed(host, exc)
             return

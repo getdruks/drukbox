@@ -10,6 +10,10 @@ class ProviderTransportError(ProviderError):
     pass
 
 
+class ProviderUnavailableError(ProviderTransportError):
+    pass
+
+
 class ProviderCommandError(ProviderError):
     pass
 

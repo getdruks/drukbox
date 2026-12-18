@@ -24,6 +24,12 @@ class HostCapacityError(AppException):
     headers: ClassVar[dict[str, str]] = {"Retry-After": "30"}
 
 
+class ProviderUnavailableError(AppException):
+    status_code = 503
+    error_code = "PROVIDER_UNAVAILABLE"
+    headers: ClassVar[dict[str, str]] = {"Retry-After": "30"}
+
+
 class ProvisioningFailedError(AppException):
     status_code = 502
     error_code = "PROVISIONING_FAILED"

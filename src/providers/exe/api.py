@@ -309,7 +309,7 @@ class ExeAPI:
             )
         except httpx.RequestError as exc:
             # {exc!r}, not {exc}: bare transport errors like ReadTimeout() stringify empty.
-            raise exceptions.ExeResponseError(f"exe.dev API transport failed: {exc!r}") from exc
+            raise exceptions.ExeUnavailableError(f"exe.dev API transport failed: {exc!r}") from exc
 
         if response.status_code == 401:
             raise exceptions.ExeAuthError("exe.dev API authentication failed")
@@ -321,7 +321,7 @@ class ExeAPI:
             raise exceptions.ExeCommandError(detail)
 
         if response.status_code >= 500:
-            raise exceptions.ExeResponseError(
+            raise exceptions.ExeUnavailableError(
                 f"exe.dev API request failed with status {response.status_code}"
             )
         return response

@@ -8,13 +8,14 @@ from sqlalchemy import select
 from uuid6 import uuid7
 
 from core.database import async_session_factory
-from hosts.exceptions import HostKeyScanError, ProvisioningFailedError
+from hosts.exceptions import HostKeyScanError, ProviderUnavailableError, ProvisioningFailedError
 from hosts.models import Host, HostStatus
 from hosts.service import HostService, utc_now
 from networking.tailscale import (
     DeviceDiscoveryTimeoutError,
     JoinCredentials,
 )
+from providers import exceptions as provider_exceptions
 from providers.base import VMCreateResult
 from providers.exceptions import ProviderAuthError
 from providers.exe.settings import ExeSettings
@@ -252,6 +253,21 @@ async def test_create_host_expires_errored_host_for_janitor(monkeypatch):
         errored = result.scalar_one()
         assert errored.expires_at
         assert errored.expires_at <= utc_now()
+
+
+async def test_create_host_asks_for_a_retry_when_the_provider_is_unavailable(monkeypatch):
+    mocks = await _patch_provision_happy_path(monkeypatch)
+    mocks["create_vm"].side_effect = provider_exceptions.ProviderUnavailableError(
+        "exe.dev API request failed with status 502"
+    )
+
+    async with async_session_factory() as session:
+        with pytest.raises(ProviderUnavailableError):
+            await HostService(session).create_host(env={}, image=None)
+
+    async with async_session_factory() as session:
+        errored = (await session.execute(select(Host))).scalar_one()
+        assert errored.status == "error"
 
 
 async def test_provision_generated_authkey_overrides_caller_env(monkeypatch):

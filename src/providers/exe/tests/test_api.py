@@ -294,7 +294,7 @@ async def test_request_names_exception_type_for_blank_transport_error(respx_mock
     read_timeout = httpx.ReadTimeout("")
     respx_mock.post("/exec").mock(side_effect=read_timeout)
 
-    with pytest.raises(exceptions.ExeResponseError, match="ReadTimeout") as exc_info:
+    with pytest.raises(exceptions.ExeUnavailableError, match="ReadTimeout") as exc_info:
         await _api()._request("new --json")
 
     assert exc_info.value.__cause__ is read_timeout
