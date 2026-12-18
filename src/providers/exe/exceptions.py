@@ -1,38 +1,31 @@
-from providers.exceptions import (
-    ProviderAuthError,
-    ProviderCommandError,
-    ProviderError,
-    ProviderNotFoundError,
-    ProviderTransportError,
-    ProviderUnavailableError,
-)
+from providers import exceptions as provider_exceptions
 
 
-class ExeAPIError(ProviderError):
+class ExeAPIError(provider_exceptions.ProviderError):
     pass
 
 
-class ExeAuthError(ProviderAuthError, ExeAPIError):
+class ExeAuthError(provider_exceptions.ProviderAuthError, ExeAPIError):
     pass
 
 
-class ExeResponseError(ProviderTransportError, ExeAPIError):
+class ExeResponseError(provider_exceptions.ProviderTransportError, ExeAPIError):
     pass
 
 
-class ExeUnavailableError(ProviderUnavailableError, ExeResponseError):
+class ExeUnavailableError(provider_exceptions.ProviderUnavailableError, ExeResponseError):
     pass
 
 
-class ExeCommandError(ProviderCommandError, ExeAPIError):
+class ExeCommandError(provider_exceptions.ProviderCommandError, ExeAPIError):
     pass
 
 
-class ExeVMNotFoundError(ProviderNotFoundError, ExeAPIError):
+class ExeVMNotFoundError(provider_exceptions.ProviderNotFoundError, ExeAPIError):
     pass
 
 
-class ExeIntegrationNotFoundError(ProviderNotFoundError, ExeAPIError):
+class ExeIntegrationNotFoundError(provider_exceptions.ProviderNotFoundError, ExeAPIError):
     pass
 
 
