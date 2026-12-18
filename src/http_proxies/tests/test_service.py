@@ -20,6 +20,7 @@ from providers.exceptions import (
     ProviderTargetVMNotFoundError,
 )
 from providers.exe.settings import ExeSettings
+from service_accounts.models import ServiceAccount
 
 
 async def test_create_http_proxy_calls_exe_without_attachment(monkeypatch) -> None:
@@ -88,8 +89,8 @@ async def test_attach_and_detach_use_host_vm_name(monkeypatch) -> None:
 
     async with async_session_factory() as session:
         service = HTTPProxyService(session)
-        await service.attach_http_proxy("gmail-mcp", host.id)
-        await service.detach_http_proxy("gmail-mcp", host.id)
+        await service.attach_http_proxy("gmail-mcp", host.id, service_account=ServiceAccount.ADMIN)
+        await service.detach_http_proxy("gmail-mcp", host.id, service_account=ServiceAccount.ADMIN)
 
     mocked_attach.assert_awaited_once_with("gmail-mcp", attach_vm="sb-test")
     mocked_detach.assert_awaited_once_with("gmail-mcp", attach_vm="sb-test")
@@ -102,7 +103,9 @@ async def test_attach_uses_non_default_exe_provider(monkeypatch) -> None:
     host = await _create_host_record(name="sb-test", status=HostStatus.ACTIVE.value)
 
     async with async_session_factory() as session:
-        await HTTPProxyService(session).attach_http_proxy("gmail-mcp", host.id)
+        await HTTPProxyService(session).attach_http_proxy(
+            "gmail-mcp", host.id, service_account=ServiceAccount.ADMIN
+        )
 
     mocked_attach.assert_awaited_once_with("gmail-mcp", attach_vm="sb-test")
 
@@ -118,7 +121,9 @@ async def test_attach_rejects_non_exe_host(monkeypatch) -> None:
 
     async with async_session_factory() as session:
         with pytest.raises(HTTPProxyUnsupportedError, match="docker"):
-            await HTTPProxyService(session).attach_http_proxy("gmail-mcp", host.id)
+            await HTTPProxyService(session).attach_http_proxy(
+                "gmail-mcp", host.id, service_account=ServiceAccount.ADMIN
+            )
 
     mocked_attach.assert_not_awaited()
 
@@ -130,7 +135,9 @@ async def test_attach_rejects_host_without_backing_vm(monkeypatch) -> None:
 
     async with async_session_factory() as session:
         with pytest.raises(HostStateError, match="host does not have a backing VM"):
-            await HTTPProxyService(session).attach_http_proxy("gmail-mcp", host.id)
+            await HTTPProxyService(session).attach_http_proxy(
+                "gmail-mcp", host.id, service_account=ServiceAccount.ADMIN
+            )
 
     mocked_attach.assert_not_awaited()
 
@@ -144,7 +151,9 @@ async def test_attach_maps_missing_vm(monkeypatch) -> None:
 
     async with async_session_factory() as session:
         with pytest.raises(HostStateError, match="host does not have a backing VM"):
-            await HTTPProxyService(session).attach_http_proxy("gmail-mcp", host.id)
+            await HTTPProxyService(session).attach_http_proxy(
+                "gmail-mcp", host.id, service_account=ServiceAccount.ADMIN
+            )
 
 
 async def test_detach_maps_missing_proxy(monkeypatch) -> None:
@@ -156,7 +165,9 @@ async def test_detach_maps_missing_proxy(monkeypatch) -> None:
 
     async with async_session_factory() as session:
         with pytest.raises(HTTPProxyNotFoundError):
-            await HTTPProxyService(session).detach_http_proxy("gmail-mcp", host.id)
+            await HTTPProxyService(session).detach_http_proxy(
+                "gmail-mcp", host.id, service_account=ServiceAccount.ADMIN
+            )
 
 
 async def test_detach_maps_missing_vm(monkeypatch) -> None:
@@ -168,7 +179,9 @@ async def test_detach_maps_missing_vm(monkeypatch) -> None:
 
     async with async_session_factory() as session:
         with pytest.raises(HostStateError, match="host does not have a backing VM"):
-            await HTTPProxyService(session).detach_http_proxy("gmail-mcp", host.id)
+            await HTTPProxyService(session).detach_http_proxy(
+                "gmail-mcp", host.id, service_account=ServiceAccount.ADMIN
+            )
 
 
 async def test_delete_host_does_not_delete_account_proxy(monkeypatch) -> None:
@@ -188,7 +201,7 @@ async def test_delete_host_does_not_delete_account_proxy(monkeypatch) -> None:
     )
 
     async with async_session_factory() as session:
-        await HostService(session).delete_host(host.id)
+        await HostService(session).delete_host(host.id, service_account=ServiceAccount.ADMIN)
 
     mocked_delete_proxy.assert_not_awaited()
     mocked_release_device.assert_awaited_once_with("n123CNTRL")

@@ -141,7 +141,7 @@ class Host(Base):
 
 
 class IdempotencyKey(Base):
-    """Maps caller-supplied Idempotency-Key headers to the host they created.
+    """Maps a service account's Idempotency-Key headers to the host each created.
 
     Cascade-delete on the host means a deleted host invalidates its key — a
     retry with the same key after the host has been torn down starts fresh.
@@ -149,6 +149,7 @@ class IdempotencyKey(Base):
 
     __tablename__ = "idempotency_keys"
 
+    service_account: Mapped[str] = mapped_column(String(64), primary_key=True)
     key: Mapped[str] = mapped_column(Text, primary_key=True)
     host_id: Mapped[uuid.UUID] = mapped_column(
         Uuid(as_uuid=True),

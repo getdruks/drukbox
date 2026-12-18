@@ -7,7 +7,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
-from sqlalchemy import ColumnElement, and_, delete, func, or_, select, update
+from sqlalchemy import ColumnElement, Select, and_, delete, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from uuid6 import uuid7
@@ -90,7 +90,7 @@ class HostService:
     async def get_or_create_host(
         self,
         *,
-        service_account: str | None = None,
+        service_account: str,
         env: dict[str, str],
         secrets: dict[str, dict[str, Any]] | None = None,
         image: str | None,
@@ -119,7 +119,7 @@ class HostService:
             return existing
 
         limit = self.settings.host_limit_per_service_account
-        if limit and service_account not in (None, ServiceAccount.ADMIN):
+        if limit and service_account != ServiceAccount.ADMIN:
             # The warm claim or the insert below commits the transaction that holds the lock.
             live = await self._count_live_hosts(
                 f"service_account:{service_account}", Host.service_account == service_account
@@ -168,7 +168,9 @@ class HostService:
                 egress=egress,
             )
 
-        if idempotency_key and not await self._record_idempotency_key(idempotency_key, host):
+        if idempotency_key and not await self._record_idempotency_key(
+            idempotency_key, service_account, host
+        ):
             logger.info(
                 "idempotency: lost race on key=%s host_id=%s claimed_at=%s",
                 idempotency_key,
@@ -185,7 +187,7 @@ class HostService:
     async def _try_claim_pool_host(
         self,
         *,
-        service_account: str | None = None,
+        service_account: str,
         provider: str,
         expires_at: datetime | None = None,
         permanent: bool = False,
@@ -373,34 +375,36 @@ class HostService:
         await self.session.refresh(host)
         return host
 
-    async def _lookup_idempotency_key(self, key: str, service_account: str | None) -> Host | None:
+    async def _lookup_idempotency_key(self, key: str, service_account: str) -> Host | None:
+        callers_key = and_(
+            IdempotencyKey.service_account == service_account, IdempotencyKey.key == key
+        )
         if record := (
-            await self.session.execute(select(IdempotencyKey).where(IdempotencyKey.key == key))
+            await self.session.execute(select(IdempotencyKey).where(callers_key))
         ).scalar_one_or_none():
+            # The host of a removed account went to admin, so a key that
+            # outlived the account does not reach it under the same name.
             host = (
-                await self.session.get(Host, record.host_id)
+                await self.get_host(record.host_id, service_account=service_account)
                 if record.expires_at > utc_now()
                 else None
             )
             if host:
-                if host.service_account != service_account:
-                    raise exceptions.IdempotencyKeyConflictError(
-                        f"idempotency key {key} belongs to another service account"
-                    )
                 return host
             # A stale key, expired or orphaned, goes in a dedicated session so
             # the caller's pending state on self.session is not flushed.
             async with async_session_factory() as gc_session:
-                await gc_session.execute(delete(IdempotencyKey).where(IdempotencyKey.key == key))
+                await gc_session.execute(delete(IdempotencyKey).where(callers_key))
                 await gc_session.commit()
 
-    async def _record_idempotency_key(self, key: str, host: Host) -> bool:
+    async def _record_idempotency_key(self, key: str, service_account: str, host: Host) -> bool:
         """False when a concurrent request won. A dedicated session, so the lost
         race's UNIQUE violation cannot roll back the request's own session."""
         now = utc_now()
         async with async_session_factory() as record_session:
             record_session.add(
                 IdempotencyKey(
+                    service_account=service_account,
                     key=key,
                     host_id=host.id,
                     created_at=now,
@@ -440,21 +444,34 @@ class HostService:
                     )
                 await fix_session.commit()
 
-    async def get_host(self, host_id: uuid.UUID) -> Host | None:
-        return await self.session.get(Host, host_id)
+    @staticmethod
+    def _hosts_of(service_account: str) -> Select[tuple[Host]]:
+        if service_account == ServiceAccount.ADMIN:
+            return select(Host)
+        return select(Host).where(Host.service_account == service_account)
 
-    async def get_host_for_update(self, host_id: uuid.UUID) -> Host | None:
+    async def get_host(self, host_id: uuid.UUID, *, service_account: str) -> Host | None:
         result = await self.session.execute(
-            select(Host).where(Host.id == host_id).with_for_update()
+            self._hosts_of(service_account).where(Host.id == host_id)
         )
         return result.scalar_one_or_none()
 
-    async def list_hosts(self) -> list[Host]:
-        result = await self.session.execute(select(Host).order_by(Host.created_at.desc()))
+    async def get_host_for_update(self, host_id: uuid.UUID, *, service_account: str) -> Host | None:
+        result = await self.session.execute(
+            self._hosts_of(service_account).where(Host.id == host_id).with_for_update()
+        )
+        return result.scalar_one_or_none()
+
+    async def list_hosts(self, *, service_account: str) -> list[Host]:
+        result = await self.session.execute(
+            self._hosts_of(service_account).order_by(Host.created_at.desc())
+        )
         return list(result.scalars())
 
-    async def renew_host(self, host_id: uuid.UUID, *, expires_at: datetime | None = None) -> Host:
-        host = await self.get_host_for_update(host_id)
+    async def renew_host(
+        self, host_id: uuid.UUID, *, service_account: str, expires_at: datetime | None = None
+    ) -> Host:
+        host = await self.get_host_for_update(host_id, service_account=service_account)
 
         if not host:
             raise ResourceNotFoundError("host not found")
@@ -473,8 +490,10 @@ class HostService:
         await self.session.refresh(host)
         return host
 
-    async def refresh_secret(self, host_id: uuid.UUID, service: str) -> None:
-        host = await self.get_host(host_id)
+    async def refresh_secret(
+        self, host_id: uuid.UUID, service: str, *, service_account: str
+    ) -> None:
+        host = await self.get_host(host_id, service_account=service_account)
 
         if not host:
             raise ResourceNotFoundError("host not found")
@@ -491,12 +510,13 @@ class HostService:
         self,
         host_id: uuid.UUID,
         *,
+        service_account: str,
         force: bool = False,
         pool_shed: bool = False,
         expired_only: bool = False,
     ) -> bool:
         """Delete the host; return False when a maintenance guard spared it."""
-        host = await self.get_host_for_update(host_id)
+        host = await self.get_host_for_update(host_id, service_account=service_account)
 
         if not host:
             raise ResourceNotFoundError("host not found")

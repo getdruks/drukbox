@@ -519,8 +519,9 @@ file as the exchange. The proxy reads `SECRETS_EXCHANGE_URL`. If you change
 the exchange port, set it in both places.
 
 Remote callers refresh a secret with
-`POST /hosts/{host_id}/secrets/{service}/refresh` on the API. They never
-connect to the exchange. The API reads the public CA certificate from the
+`POST /hosts/{host_id}/secrets/{service}/refresh` on the API, with the token
+of the host's service account or an admin key. They never connect to the
+exchange. The API reads the public CA certificate from the
 shared volume and gives it to each sandbox with secrets.
 
 A sandbox with secrets gets the certificate in `SECRETS_PROXY_CA`, base64,

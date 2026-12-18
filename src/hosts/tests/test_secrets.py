@@ -19,6 +19,7 @@ from providers.base import VMCreateResult
 from providers.capabilities import SecretInjectionCapability
 from providers.exceptions import ProviderTransportError
 from secrets_exchange.secrets import IssuerRefusedError
+from service_accounts.models import ServiceAccount
 
 ISSUER = {"url": "https://mint.test/box/github", "headers": {"X-Key": "k"}, "refresh": "1h"}
 SECRETS = {
@@ -276,7 +277,9 @@ async def test_teardown_removes_the_secrets_before_the_vm(
         )
 
     async with async_session_factory() as session:
-        assert await HostService(session, settings=settings).delete_host(host.id)
+        assert await HostService(session, settings=settings).delete_host(
+            host.id, service_account=ServiceAccount.ADMIN
+        )
 
     assert recording.deleted == [host.name]
     assert stub_provider.deleted == [host.name]
@@ -296,8 +299,8 @@ async def test_a_secret_that_cannot_be_removed_keeps_the_host_for_a_retry(
     async with async_session_factory() as session:
         service = HostService(session, settings=settings)
         with pytest.raises(ProviderTransportError):
-            await service.delete_host(host.id)
-        assert await service.get_host(host.id)
+            await service.delete_host(host.id, service_account=ServiceAccount.ADMIN)
+        assert await service.get_host(host.id, service_account=ServiceAccount.ADMIN)
     assert stub_provider.deleted == []
 
 
@@ -318,11 +321,11 @@ async def test_teardown_needs_no_secrets_key(
 
     async with async_session_factory() as session:
         service = HostService(session, settings=settings)
-        stored = await service.get_host(host.id)
+        stored = await service.get_host(host.id, service_account=ServiceAccount.ADMIN)
         assert stored
         with pytest.raises(SecretDecryptError):
             dict(stored.secrets)
-        assert await service.delete_host(host.id)
+        assert await service.delete_host(host.id, service_account=ServiceAccount.ADMIN)
     assert stub_provider.deleted == [host.name]
 
 

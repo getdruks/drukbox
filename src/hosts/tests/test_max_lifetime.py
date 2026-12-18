@@ -8,6 +8,7 @@ from httpx import AsyncClient
 from core.database import async_session_factory
 from hosts.models import Host, HostStatus
 from hosts.service import HostService, utc_now
+from service_accounts.models import ServiceAccount
 
 AUTH = {"Authorization": "Bearer service-token"}
 LIFETIME = timedelta(minutes=44)
@@ -78,8 +79,12 @@ async def test_pool_leases_end_when_the_provider_stops_the_vm(limited_provider):
         await activate(warm.id)
 
         late = stop + timedelta(minutes=1)
-        assert not await service._try_claim_pool_host(provider="stub", expires_at=late)
-        claimed = await service._try_claim_pool_host(provider="stub")
+        assert not await service._try_claim_pool_host(
+            service_account=ServiceAccount.ADMIN, provider="stub", expires_at=late
+        )
+        claimed = await service._try_claim_pool_host(
+            service_account=ServiceAccount.ADMIN, provider="stub"
+        )
         assert claimed
         assert claimed.expires_at == stop
 

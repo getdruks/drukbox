@@ -113,7 +113,8 @@ acts. States live in `hosts.models.HostStatus`:
 active`, with `error` as the terminal failure.
 
 Retry safety is the caller's `Idempotency-Key` header — a repeated
-successful key returns the original host instead of a duplicate.
+successful key returns the original host instead of a duplicate. Each
+service account has its own keys.
 Caller `env` is stored for provisioning and never returned by the API;
 keys in `hosts.schemas.RESERVED_HOST_ENV_KEYS` are rejected.
 
@@ -145,8 +146,9 @@ A host that is gone is forgotten on the next pass.
 
 An issuer can end a value before its expiry, as an OAuth provider does when
 it revokes the previous token at a refresh. The issuer then orders a refresh
-through the API at `POST /hosts/{host_id}/secrets/{service}/refresh` with a
-bearer token. The API passes the order to the exchange on loopback. The
+through the API at `POST /hosts/{host_id}/secrets/{service}/refresh` with
+the token of the host's service account or an admin key. The API passes the
+order to the exchange on loopback. The
 exchange forgets the held value, fetches now, and on a provider that holds
 the value pushes at once. The API answers `204` after that, and `503` with
 `Retry-After` when the issuer gave nothing usable. The order carries no

@@ -165,7 +165,8 @@ A provider whose VMs stop after a fixed time sets `max_lifetime`.
 
 ### Delete Semantics
 
-`DELETE /hosts/{id}` needs an admin key or a service account token.
+`DELETE /hosts/{id}` needs an admin key or the token of the host's service
+account.
 
 Deletion blocks early provisioning states where deletion can race VM creation.
 For VM-backed states, if `host.tailscale_device_id` is present, release that
@@ -181,8 +182,14 @@ Do not fall back to deleting Tailscale machines by hostname.
 
 - An admin key from `SERVICE_TOKENS` or a service account token can use
   every host, template, HTTP proxy, and doctor route.
-- Only an admin key can create or remove a service account
-  (`POST /service-accounts`, `DELETE /service-accounts/{name}`).
+- A service account token reaches only the hosts whose `service_account` is
+  its own. For another account's host, every route that takes a host id
+  answers `404`, as for a missing host. An admin key reaches every host.
+- Only an admin key can create or remove a service account, or rotate its
+  token (`POST /service-accounts`, `DELETE /service-accounts/{name}`,
+  `POST /service-accounts/{name}/rotate-token`).
+- Removing a service account hands its hosts to `admin`.
+- Each service account has its own `Idempotency-Key` values.
 - Caller-supplied host `env` must not include keys from
   `hosts.schemas.RESERVED_HOST_ENV_KEYS`.
 - Do not expose caller `env` in API responses.

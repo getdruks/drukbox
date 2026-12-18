@@ -9,6 +9,7 @@ from hosts.models import Host, HostStatus
 from hosts.service import HostService, utc_now
 from hosts.tests.conftest import StubVMProvider
 from providers.exe.settings import ExeSettings
+from service_accounts.models import ServiceAccount
 
 
 async def _create_host(
@@ -59,7 +60,7 @@ async def test_janitor_deletes_host_past_expires_at(monkeypatch):
     assert reaped == [host.id]
 
     async with async_session_factory() as session:
-        assert await session.get(Host, host.id) is None
+        assert not await session.get(Host, host.id)
 
 
 async def test_janitor_removes_the_secrets_of_an_expired_host_before_its_vm(
@@ -98,7 +99,7 @@ async def test_janitor_leaves_unexpired_hosts_alone(monkeypatch):
     mocked_delete_vm.assert_not_awaited()
 
     async with async_session_factory() as session:
-        assert await session.get(Host, host.id) is not None
+        assert await session.get(Host, host.id)
 
 
 async def test_janitor_ignores_hosts_without_expires_at(monkeypatch):
@@ -116,7 +117,7 @@ async def test_janitor_ignores_hosts_without_expires_at(monkeypatch):
     assert reaped == []
 
     async with async_session_factory() as session:
-        assert await session.get(Host, host.id) is not None
+        assert await session.get(Host, host.id)
 
 
 async def test_janitor_spares_a_renewed_host(monkeypatch):
@@ -132,14 +133,14 @@ async def test_janitor_spares_a_renewed_host(monkeypatch):
     )
 
     async with async_session_factory() as session:
-        await HostService(session).renew_host(host.id)
+        await HostService(session).renew_host(host.id, service_account=ServiceAccount.ADMIN)
 
     reaped = await reap_expired_hosts()
 
     assert reaped == []
     delete_vm.assert_not_awaited()
     async with async_session_factory() as session:
-        assert await session.get(Host, host.id) is not None
+        assert await session.get(Host, host.id)
 
 
 async def test_janitor_delete_skips_a_host_renewed_in_the_race(monkeypatch):
@@ -155,15 +156,17 @@ async def test_janitor_delete_skips_a_host_renewed_in_the_race(monkeypatch):
     # The janitor already selected this id as expired; the owner's renewal
     # commits before the janitor's delete acquires the row lock.
     async with async_session_factory() as session:
-        await HostService(session).renew_host(host.id)
+        await HostService(session).renew_host(host.id, service_account=ServiceAccount.ADMIN)
 
     async with async_session_factory() as session:
-        deleted = await HostService(session).delete_host(host.id, force=True, expired_only=True)
+        deleted = await HostService(session).delete_host(
+            host.id, service_account=ServiceAccount.ADMIN, force=True, expired_only=True
+        )
 
     assert not deleted
     delete_vm.assert_not_awaited()
     async with async_session_factory() as session:
-        assert await session.get(Host, host.id) is not None
+        assert await session.get(Host, host.id)
 
 
 async def test_reap_does_not_report_a_host_renewed_in_the_race(monkeypatch):
@@ -177,7 +180,7 @@ async def test_reap_does_not_report_a_host_renewed_in_the_race(monkeypatch):
 
     async def renew_then_delete(self, host_id, **kwargs):
         async with async_session_factory() as session:
-            await HostService(session).renew_host(host_id)
+            await HostService(session).renew_host(host_id, service_account=ServiceAccount.ADMIN)
         return await real_delete_host(self, host_id, **kwargs)
 
     monkeypatch.setattr("hosts.service.HostService.delete_host", renew_then_delete)
@@ -192,7 +195,7 @@ async def test_reap_does_not_report_a_host_renewed_in_the_race(monkeypatch):
     assert reaped == []
     delete_vm.assert_not_awaited()
     async with async_session_factory() as session:
-        assert await session.get(Host, host.id) is not None
+        assert await session.get(Host, host.id)
 
 
 async def test_janitor_force_reaps_abandoned_early_state_host(monkeypatch):
@@ -213,4 +216,4 @@ async def test_janitor_force_reaps_abandoned_early_state_host(monkeypatch):
     assert reaped == [host.id]
     delete_vm.assert_awaited_once_with("lb-sandbox-stuck")
     async with async_session_factory() as session:
-        assert await session.get(Host, host.id) is None
+        assert not await session.get(Host, host.id)
