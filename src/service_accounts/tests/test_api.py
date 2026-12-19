@@ -93,6 +93,8 @@ async def test_only_admin_can_manage_service_accounts(
     assert response.status_code == expected
     response = await client.delete("/service-accounts/account-a", headers=headers)
     assert response.status_code == expected
+    response = await client.post("/service-accounts/account-a/rotate-token", headers=headers)
+    assert response.status_code == expected
 
 
 async def test_non_ascii_bearer_is_rejected(client: AsyncClient) -> None:
@@ -123,12 +125,38 @@ async def test_removal_rejects_every_protected_route_without_restart(client: Asy
     ).status_code == 200
 
 
+async def test_rotation_replaces_the_token_and_keeps_the_hosts(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("hosts.service.HostService.provision", AsyncMock())
+    old = {"Authorization": f"Bearer {await create(client)}"}
+    host = (await client.post("/hosts", headers=old)).json()["id"]
+
+    response = await client.post("/service-accounts/account-a/rotate-token", headers=ADMIN)
+
+    assert response.status_code == 200
+    assert response.headers["Cache-Control"] == "no-store"
+    assert response.json()["name"] == "account-a"
+    new = {"Authorization": f"Bearer {response.json()['token']}"}
+    assert (await client.get("/hosts", headers=old)).status_code == 403
+    assert [listed["id"] for listed in (await client.get("/hosts", headers=new)).json()] == [host]
+
+
+async def test_rotation_of_an_unknown_name(client: AsyncClient) -> None:
+    response = await client.post("/service-accounts/unknown/rotate-token", headers=ADMIN)
+    assert response.status_code == 404
+    assert response.json()["error_code"] == "NOT_FOUND"
+
+
 async def test_admin_account_has_no_token_and_cannot_be_removed(client: AsyncClient) -> None:
     response = await client.post("/service-accounts", json={"name": "admin"}, headers=ADMIN)
     assert response.status_code == 409
-    response = await client.delete("/service-accounts/admin", headers=ADMIN)
-    assert response.status_code == 409
-    assert response.json()["error_code"] == "SERVICE_ACCOUNT_STATE"
+    for response in (
+        await client.delete("/service-accounts/admin", headers=ADMIN),
+        await client.post("/service-accounts/admin/rotate-token", headers=ADMIN),
+    ):
+        assert response.status_code == 409
+        assert response.json()["error_code"] == "SERVICE_ACCOUNT_STATE"
     assert (await client.get("/hosts", headers={"Authorization": "Bearer "})).status_code == 401
 
 

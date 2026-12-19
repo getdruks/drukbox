@@ -8,6 +8,7 @@ from core.exceptions import ResourceNotFoundError
 from hosts.models import Host
 from hosts.service import HostService, utc_now
 from networking.tailscale import Tailscale
+from service_accounts.models import ServiceAccount
 
 logger = logging.getLogger(__name__)
 
@@ -39,7 +40,7 @@ async def reap_expired_hosts() -> list[uuid.UUID]:
             try:
                 async with async_session_factory() as session:
                     deleted = await HostService(session, tailscale=tailscale).delete_host(
-                        host_id, force=True, expired_only=True
+                        host_id, service_account=ServiceAccount.ADMIN, force=True, expired_only=True
                     )
             except ResourceNotFoundError:
                 # Another janitor cycle, or an explicit DELETE, already removed it.

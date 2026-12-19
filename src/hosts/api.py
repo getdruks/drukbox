@@ -6,7 +6,7 @@ from fastapi import APIRouter, Body, Depends, Header, HTTPException, Path, Respo
 from sqlalchemy.exc import SQLAlchemyError
 
 from host_secrets.schemas import SECRET_NAME_PATTERN
-from hosts.auth import require_auth
+from hosts.auth import ServiceAccountDep, require_auth
 from hosts.deps import get_host_service
 from hosts.exceptions import HostTeardownError
 from hosts.models import Host
@@ -25,7 +25,7 @@ HostServiceDep = Annotated[HostService, Depends(get_host_service)]
 @router.post("", response_model=HostOut, status_code=status.HTTP_201_CREATED)
 async def create_host(
     service: HostServiceDep,
-    service_account: Annotated[str | None, Depends(require_auth)],
+    service_account: ServiceAccountDep,
     payload: HostCreate | None = None,
     idempotency_key: Annotated[
         str | None,
@@ -77,13 +77,15 @@ async def create_host(
 
 
 @router.get("", response_model=list[HostOut])
-async def list_hosts(service: HostServiceDep) -> list[Host]:
-    return await service.list_hosts()
+async def list_hosts(service: HostServiceDep, service_account: ServiceAccountDep) -> list[Host]:
+    return await service.list_hosts(service_account=service_account)
 
 
 @router.get("/{host_id}", response_model=HostOut)
-async def get_host(host_id: uuid.UUID, service: HostServiceDep) -> Host:
-    if host := await service.get_host(host_id):
+async def get_host(
+    host_id: uuid.UUID, service: HostServiceDep, service_account: ServiceAccountDep
+) -> Host:
+    if host := await service.get_host(host_id, service_account=service_account):
         return host
     raise HTTPException(status_code=404, detail="host not found")
 
@@ -92,6 +94,7 @@ async def get_host(host_id: uuid.UUID, service: HostServiceDep) -> Host:
 async def renew_host(
     host_id: uuid.UUID,
     service: HostServiceDep,
+    service_account: ServiceAccountDep,
     expires_at: Annotated[
         ExpiresAt,
         Body(
@@ -103,7 +106,7 @@ async def renew_host(
         ),
     ] = None,
 ) -> Host:
-    return await service.renew_host(host_id, expires_at=expires_at)
+    return await service.renew_host(host_id, service_account=service_account, expires_at=expires_at)
 
 
 @router.post("/{host_id}/secrets/{service}/refresh", status_code=status.HTTP_204_NO_CONTENT)
@@ -111,15 +114,18 @@ async def refresh_secret(
     host_id: uuid.UUID,
     secret: Annotated[str, Path(alias="service", pattern=SECRET_NAME_PATTERN)],
     service: HostServiceDep,
+    service_account: ServiceAccountDep,
 ) -> Response:
-    await service.refresh_secret(host_id, secret)
+    await service.refresh_secret(host_id, secret, service_account=service_account)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.delete("/{host_id}", status_code=status.HTTP_204_NO_CONTENT)
-async def delete_host(host_id: uuid.UUID, service: HostServiceDep) -> Response:
+async def delete_host(
+    host_id: uuid.UUID, service: HostServiceDep, service_account: ServiceAccountDep
+) -> Response:
     try:
-        await service.delete_host(host_id)
+        await service.delete_host(host_id, service_account=service_account)
     except (provider_exceptions.ProviderError, NetworkError) as exc:
         logger.exception("unexpected error deleting sandbox host")
         raise HostTeardownError("host teardown could not be completed") from exc

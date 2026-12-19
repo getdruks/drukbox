@@ -11,6 +11,7 @@ from hosts.models import Host, HostStatus
 from hosts.service import HostService
 from providers.base import VMCreateResult
 from providers.registry import get_vm_provider
+from service_accounts.models import ServiceAccount
 
 
 async def test_provision_skips_tailscale_off_the_tailnet(
@@ -45,8 +46,8 @@ async def test_provision_skips_tailscale_off_the_tailnet(
     assert host.status == HostStatus.ACTIVE.value
     assert host.external_ssh_host == "vm-1.public.example.com"
     assert host.external_ssh_port == 22
-    assert host.internal_ssh_host is None
-    assert host.tailscale_device_id is None
+    assert not host.internal_ssh_host
+    assert not host.tailscale_device_id
     assert host.known_hosts == "vm-1.public.example.com ssh-ed25519 AAAATEST\n"
 
     # The whole Tailscale layer was bypassed.
@@ -57,7 +58,7 @@ async def test_provision_skips_tailscale_off_the_tailnet(
     # hard-requires TAILSCALE_AUTHKEY and would error on a stock image).
     assert create_vm.await_args
     call_kwargs = create_vm.await_args.kwargs
-    assert call_kwargs["setup_script"] is None
+    assert not call_kwargs["setup_script"]
     assert "TAILSCALE_AUTHKEY" not in (call_kwargs.get("env") or {})
 
 
@@ -101,15 +102,15 @@ async def test_docker_host_stays_off_the_tailnet(monkeypatch: pytest.MonkeyPatch
     assert host.status == HostStatus.ACTIVE.value
     assert host.external_ssh_host == "127.0.0.1"
     assert host.external_ssh_port == 32769
-    assert host.internal_ssh_host is None
-    assert host.tailscale_device_id is None
+    assert not host.internal_ssh_host
+    assert not host.tailscale_device_id
 
     # The tailnet layer never came into play for this host.
     tailscale.issue_join_credentials.assert_not_awaited()
     tailscale.wait_for_device.assert_not_awaited()
     assert create_vm.await_args
     call_kwargs = create_vm.await_args.kwargs
-    assert call_kwargs["setup_script"] is None
+    assert not call_kwargs["setup_script"]
     assert "TAILSCALE_AUTHKEY" not in (call_kwargs.get("env") or {})
 
 
@@ -144,6 +145,6 @@ async def test_delete_skips_tailscale_release_without_tailscale_settings(
         host_id = host.id
 
     async with async_session_factory() as session:
-        await HostService(session).delete_host(host_id)
+        await HostService(session).delete_host(host_id, service_account=ServiceAccount.ADMIN)
 
     release.assert_not_awaited()

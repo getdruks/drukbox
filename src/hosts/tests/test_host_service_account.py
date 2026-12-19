@@ -2,11 +2,12 @@ from unittest.mock import AsyncMock
 
 import pytest
 from httpx import AsyncClient
+from uuid6 import uuid7
 
 from core.database import async_session_factory
 from core.settings import get_settings
-from hosts.models import HostStatus
-from hosts.service import HostService
+from hosts.models import Host, HostStatus
+from hosts.service import HostService, utc_now
 
 ADMIN = {"Authorization": "Bearer service-token"}
 
@@ -23,6 +24,26 @@ async def issue(client: AsyncClient, name: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {response.json()['token']}"}
 
 
+async def insert_host(service_account: str | None) -> str:
+    host_id = uuid7()
+    now = utc_now()
+    async with async_session_factory() as session:
+        session.add(
+            Host(
+                id=host_id,
+                name=Host.build_name(host_id),
+                service_account=service_account,
+                image="test:image",
+                status=HostStatus.ACTIVE.value,
+                secrets={"github": {"issuer": {"url": "https://issuer.test/github"}}},
+                created_at=now,
+                updated_at=now,
+            )
+        )
+        await session.commit()
+    return str(host_id)
+
+
 async def test_host_records_its_service_account(client: AsyncClient) -> None:
     account = await issue(client, "account-a")
     created = await client.post("/hosts", json={"service_account": "forged"}, headers=account)
@@ -34,15 +55,28 @@ async def test_host_records_its_service_account(client: AsyncClient) -> None:
     assert created.json()["service_account"] == "admin"
     admin_host = created.json()["id"]
 
-    listed = await client.get("/hosts", headers=account)
+    listed = await client.get("/hosts", headers=ADMIN)
     assert {host["id"]: host["service_account"] for host in listed.json()} == {
         account_host: "account-a",
         admin_host: "admin",
     }
 
+
+async def test_a_removed_service_account_leaves_its_hosts_to_admin(client: AsyncClient) -> None:
+    account = await issue(client, "account-a")
+    key = {"Idempotency-Key": "nightly-build"}
+    created = await client.post("/hosts", headers={**account, **key})
     assert (await client.delete("/service-accounts/account-a", headers=ADMIN)).status_code == 204
-    fetched = await client.get(f"/hosts/{account_host}", headers=ADMIN)
-    assert fetched.json()["service_account"] == "account-a"
+
+    kept = await client.get(f"/hosts/{created.json()['id']}", headers=ADMIN)
+    assert kept.json()["service_account"] == "admin"
+
+    namesake = await issue(client, "account-a")
+    assert (await client.get("/hosts", headers=namesake)).json() == []
+    assert (await client.get(f"/hosts/{kept.json()['id']}", headers=namesake)).status_code == 404
+    replay = await client.post("/hosts", headers={**namesake, **key})
+    assert replay.status_code == 201
+    assert replay.json()["id"] != kept.json()["id"]
 
 
 @pytest.mark.parametrize("name", ["admin", "account-a"])
@@ -69,8 +103,62 @@ async def test_pool_claim_records_service_account_and_release_clears_it(
     async with async_session_factory() as session:
         await HostService(session)._release_idempotency_loser(pool_host)
 
-    released = await client.get(f"/hosts/{pool_id}", headers=headers)
+    released = await client.get(f"/hosts/{pool_id}", headers=ADMIN)
     assert not released.json()["service_account"]
+
+
+async def test_a_service_account_lists_only_its_own_hosts(client: AsyncClient) -> None:
+    account_a = await issue(client, "account-a")
+    account_b = await issue(client, "account-b")
+    host_of_a = await insert_host("account-a")
+    host_of_b = await insert_host("account-b")
+    unclaimed = await insert_host(None)
+
+    async def listed(headers: dict[str, str]) -> set[str]:
+        return {host["id"] for host in (await client.get("/hosts", headers=headers)).json()}
+
+    assert await listed(account_a) == {host_of_a}
+    assert await listed(account_b) == {host_of_b}
+    assert await listed(ADMIN) == {host_of_a, host_of_b, unclaimed}
+
+
+@pytest.mark.parametrize(
+    "method, path, expected",
+    [
+        ("GET", "/hosts/{}", 200),
+        ("POST", "/hosts/{}/renew", 200),
+        ("POST", "/hosts/{}/secrets/github/refresh", 204),
+        ("POST", "/http-proxies/gmail-mcp/hosts/{}", 200),
+        ("DELETE", "/http-proxies/gmail-mcp/hosts/{}", 204),
+        ("DELETE", "/hosts/{}", 204),
+    ],
+)
+async def test_another_service_accounts_host_answers_as_a_missing_one(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch, method: str, path: str, expected: int
+) -> None:
+    outside_call = AsyncMock()
+    for target in (
+        "secrets_exchange.client.SecretsExchange.refresh",
+        "providers.exe.provider.ExeProvider.attach_http_proxy",
+        "providers.exe.provider.ExeProvider.detach_http_proxy",
+        "providers.exe.provider.ExeProvider.delete_vm",
+    ):
+        monkeypatch.setattr(target, outside_call)
+    account_a = await issue(client, "account-a")
+    account_b = await issue(client, "account-b")
+    host_of_a = await insert_host("account-a")
+    host_of_b = await insert_host("account-b")
+
+    refused = await client.request(method, path.format(host_of_a), headers=account_b)
+    missing = await client.request(method, path.format(uuid7()), headers=account_b)
+
+    assert refused.status_code == 404
+    assert refused.json() == missing.json()
+    outside_call.assert_not_awaited()
+    owner = await client.request(method, path.format(host_of_a), headers=account_a)
+    assert owner.status_code == expected
+    admin = await client.request(method, path.format(host_of_b), headers=ADMIN)
+    assert admin.status_code == expected
 
 
 async def test_a_service_account_at_its_host_limit_waits(
@@ -90,13 +178,18 @@ async def test_a_service_account_at_its_host_limit_waits(
     assert (await client.post("/hosts", headers=ADMIN)).status_code == 201
 
 
-async def test_idempotency_key_belongs_to_the_caller_that_used_it(client: AsyncClient) -> None:
-    account = await issue(client, "account-a")
+async def test_each_service_account_has_its_own_idempotency_keys(client: AsyncClient) -> None:
+    account_a = await issue(client, "account-a")
+    account_b = await issue(client, "account-b")
     key = {"Idempotency-Key": "shared-retry"}
-    first = await client.post("/hosts", headers={**account, **key})
-    retry = await client.post("/hosts", headers={**account, **key})
-    assert retry.json()["id"] == first.json()["id"]
+    host_of_a = await client.post("/hosts", headers={**account_a, **key})
 
-    replay = await client.post("/hosts", headers={**ADMIN, **key})
-    assert replay.status_code == 409
-    assert replay.json()["error_code"] == "IDEMPOTENCY_KEY_CONFLICT"
+    host_of_b = await client.post("/hosts", headers={**account_b, **key})
+    host_of_admin = await client.post("/hosts", headers={**ADMIN, **key})
+
+    assert [host_of_b.status_code, host_of_admin.status_code] == [201, 201]
+    hosts = {host_of_a.json()["id"], host_of_b.json()["id"], host_of_admin.json()["id"]}
+    assert len(hosts) == 3
+    for headers, host in ((account_a, host_of_a), (account_b, host_of_b), (ADMIN, host_of_admin)):
+        retry = await client.post("/hosts", headers={**headers, **key})
+        assert retry.json()["id"] == host.json()["id"]

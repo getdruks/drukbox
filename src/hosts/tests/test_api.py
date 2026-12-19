@@ -14,6 +14,7 @@ from hosts.service import HostService, utc_now
 from networking.tailscale import NetworkTransportError
 from providers.exceptions import ProviderNotFoundError, ProviderTransportError
 from providers.exe.settings import ExeSettings
+from service_accounts.models import ServiceAccount
 
 
 async def test_create_host_honors_requested_provider(client, monkeypatch, stub_provider):
@@ -256,7 +257,9 @@ async def test_create_host_preserves_renewal_made_during_provisioning(monkeypatc
         await self.session.commit()
         async with async_session_factory() as session:
             renewed = await HostService(session).renew_host(
-                host.id, expires_at=utc_now() + timedelta(days=7)
+                host.id,
+                service_account=ServiceAccount.ADMIN,
+                expires_at=utc_now() + timedelta(days=7),
             )
             renewal["expires_at"] = renewed.expires_at
 
@@ -454,7 +457,9 @@ async def test_idempotency_loser_that_claimed_pool_host_is_returned_to_pool(monk
 
     async with async_session_factory() as session:
         service = HostService(session)
-        claimed = await service._try_claim_pool_host(provider="exe")
+        claimed = await service._try_claim_pool_host(
+            service_account=ServiceAccount.ADMIN, provider="exe"
+        )
         assert claimed
         assert claimed.claimed_at
         await service._release_idempotency_loser(claimed)
@@ -476,8 +481,8 @@ async def test_record_idempotency_key_returns_false_on_duplicate(monkeypatch):
         service = HostService(session)
         host = await service.create_host(env={}, image=None)
 
-        assert await service._record_idempotency_key("dup-key", host)
-        assert not await service._record_idempotency_key("dup-key", host)
+        assert await service._record_idempotency_key("dup-key", ServiceAccount.ADMIN, host)
+        assert not await service._record_idempotency_key("dup-key", ServiceAccount.ADMIN, host)
 
         # Recorded in self.session, host would expire before the response is built.
         assert host.id
@@ -492,6 +497,7 @@ async def test_create_host_idempotency_key_expired_creates_new_host(client, monk
     async with async_session_factory() as session:
         session.add(
             IdempotencyKey(
+                service_account=ServiceAccount.ADMIN,
                 key="stale-key",
                 host_id=seed_host.id,
                 created_at=datetime.now(UTC) - timedelta(hours=48),

@@ -17,16 +17,21 @@ service accounts. A missing token returns `401`, a rejected one `403`.
 `{"name": "ci", "token": "drkb_..."}` once. Drukbox stores only the name
 and the SHA-256 fingerprint of the token. Names are 1–64 lowercase
 letters, digits, or hyphens. A duplicate name returns `409`.
-`DELETE /service-accounts/ci` revokes the token on the next request, or
-returns `404` for an unknown name. The `admin` account exists from the
-migration, has no token, and cannot be removed. Admin keys act as it.
+`POST /service-accounts/ci/rotate-token` returns a new token in the same
+shape, with `200`. The old token stops working with that call, and the
+account keeps its hosts. `DELETE /service-accounts/ci` revokes the token on
+the next request and hands the account's hosts to `admin`. A new account
+named `ci` starts with no hosts. Both return `404` for an unknown name. The
+`admin` account exists from the migration, has no token, and cannot be
+removed. Admin keys act as it.
 
 ## Endpoints
 
-- `POST /service-accounts` · `DELETE /service-accounts/{name}` —
-  admin keys only
+- `POST /service-accounts` · `POST /service-accounts/{name}/rotate-token` ·
+  `DELETE /service-accounts/{name}` — admin keys only
 
-- `POST /hosts` · `GET /hosts` · `GET /hosts/{id}` · `DELETE /hosts/{id}`
+- `POST /hosts` · `GET /hosts` · `GET /hosts/{id}` ·
+  `POST /hosts/{id}/renew` · `DELETE /hosts/{id}`
 - `POST /templates` · `GET /templates` · `GET /templates/{id}` ·
   `DELETE /templates/{id}`
 - `POST /http-proxies` · `DELETE /http-proxies/{name}` ·
@@ -37,8 +42,12 @@ migration, has no token, and cannot be removed. Admin keys act as it.
 
 Host responses carry `service_account`: the service account that created
 or claimed the host, `admin` for an admin key, or `null` for an unclaimed
-warm host. Callers cannot set it. An `Idempotency-Key` belongs to the
-service account that first used it. Another one reusing it gets `409`.
+warm host. Callers cannot set it. A service account token reaches only
+the hosts whose `service_account` is its own. `GET /hosts` lists only those
+hosts. For the host of another service account, every route that takes a
+host id answers `404`. A missing id gets the same answer. An admin key
+reaches every host. Each service account has its own `Idempotency-Key`
+values. The same key from two accounts creates two hosts.
 
 `POST /hosts` takes `cpu` (vCPUs) and `memory_gb` to size the VM. exe and
 docker-sbx honor both, and Vercel honors `cpu`. A request for a provider that cannot size a VM this way
@@ -71,10 +80,12 @@ until then.
 
 `POST /hosts/{host_id}/secrets/{service}/refresh` makes the exchange drop
 its value for that secret and fetch a new one. A provider that stores the
-value receives it at once. The response is `204` with no body. The API
-sends no `Authorization` header to the exchange.
+value receives it at once. The response is `204` with no body. The caller
+is the secret's issuer. It sends the token of the host's service account or
+an admin key. The API sends no `Authorization` header to the exchange.
 
-- `404` with `NOT_FOUND`: The host or the secret does not exist.
+- `404` with `NOT_FOUND`: The host or the secret does not exist, or the
+  host belongs to another service account.
 - `409` with `SECRET_STATIC`: The secret has a static value.
 - `503` with `SECRET_REFRESH` and `Retry-After`: The exchange did not
   answer, or the issuer or provider did not supply a value.

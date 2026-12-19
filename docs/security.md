@@ -7,10 +7,12 @@ here read [Deploy](deploy.md).
 
 ## Trust model: trusted callers, untrusted sandboxes
 
-An admin key or service account token can create, list, read, and delete
-every host. Only an admin key can create or remove a service account.
-There are no host filters per service account and no tenant isolation.
-Treat each key and token as an operator credential.
+An admin key can create, list, read, and delete every host. A service
+account token can create hosts. It can list, read, renew, and delete only
+the hosts that it created or claimed. Templates and HTTP proxies have no
+owner. Any token can use or delete them. Only an admin key can create or
+remove a service account. Treat each key and token as an operator
+credential.
 
 The asymmetry that *is* part of the model: **callers are trusted, the
 sandboxes they provision are not.** Drukbox hands back SSH coordinates
@@ -34,8 +36,13 @@ pages skip authentication. `GET /doctor` is the only route that reports
 dependency state.
 
 To rotate an admin key, add the new key, restart, move callers, remove
-the old key, and restart again. To rotate a service account, create a new
-one, move the caller, and remove the old one.
+the old key, and restart again. To rotate a service account token, call
+`POST /service-accounts/{name}/rotate-token` and give the caller the new
+token. The old token stops working with that call. The account keeps its
+hosts.
+
+Removing a service account hands its hosts to `admin`. A new account with
+the same name starts with no hosts.
 
 ## Control-plane network exposure
 
@@ -117,11 +124,12 @@ proxy, and the real credential travels only on the proxy's host.
 The real value is encrypted in the database. It passes through the exchange
 and the proxy for one request, and the exchange keeps an issuer's value in
 memory. An issuer that ends a value before its expiry orders a refresh
-through the API at `POST /hosts/{host_id}/secrets/{service}/refresh` with an
-admin key or service account token. The exchange listens on loopback beside
-the API and takes the order from the API only. The order carries no value.
-It makes the exchange ask the issuer again, so a stray order costs one fetch
-and nothing else. On docker-sbx the value lives
+through the API at `POST /hosts/{host_id}/secrets/{service}/refresh` with
+the token of the host's service account or an admin key. The token of
+another service account gets `404`. The exchange listens
+on loopback beside the API and takes the order from the API only. The order
+carries no value. It makes the exchange ask the issuer again. A stray order
+costs one fetch and nothing else. On docker-sbx the value lives
 in sbx's own store, scoped to that sandbox, and
 drukbox runs no proxy there. Host deletion removes the sandbox's secrets and
 value files before the VM goes. The lease in `expires_at` schedules that
@@ -195,8 +203,9 @@ quotas and rate limiting in the layer that issues and fronts tokens.
 
 ## Not vulnerabilities by design
 
-- An admin key or service account token can delete any host. There is no
-  second factor for destructive calls — the token is the boundary.
+- An admin key can delete any host. A service account token can delete
+  any host that it created or claimed. There is no second factor for
+  destructive calls — the token is the boundary.
 - Drukbox opens no SSH session to a host and runs no sandbox code.
   Everything past the returned SSH coordinates is the caller's
   responsibility. It does open an SSH session to the builder of a Hetzner

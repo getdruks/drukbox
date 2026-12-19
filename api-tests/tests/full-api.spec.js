@@ -24,6 +24,7 @@ const EXPECTED_OPENAPI_OPERATIONS = [
   "POST /hosts/{host_id}/secrets/{service}/refresh",
   "POST /templates",
   "POST /service-accounts",
+  "POST /service-accounts/{name}/rotate-token",
 ];
 
 const HOST_KEYS = [
@@ -115,13 +116,21 @@ test.describe("Drukbox API", () => {
     expect(operations.sort()).toEqual([...EXPECTED_OPENAPI_OPERATIONS].sort());
   });
 
-  test("admin creates and removes a service account", async () => {
+  test("admin creates, rotates, and removes a service account", async () => {
     const name = `api-test-${Date.now().toString(36)}`;
     const created = await expectJson(await api.post("/service-accounts", { data: { name } }), 201);
     expect(created.name).toBe(name);
-    const serviceAccountApi = await newServiceContext(created.token);
+    const replacedApi = await newServiceContext(created.token);
+    let serviceAccountApi;
 
     try {
+      await expectStatus(await replacedApi.get("/hosts"), 200);
+      await expectStatus(await replacedApi.post(`/service-accounts/${name}/rotate-token`), 403);
+      const rotated = await expectJson(await api.post(`/service-accounts/${name}/rotate-token`), 200);
+      expect(rotated.name).toBe(name);
+      expect(rotated.token).not.toBe(created.token);
+      await expectStatus(await replacedApi.get("/hosts"), 403);
+      serviceAccountApi = await newServiceContext(rotated.token);
       await expectStatus(await serviceAccountApi.get("/hosts"), 200);
       await expectStatus(await serviceAccountApi.get("/templates"), 200);
       await expectStatus(await serviceAccountApi.get("/doctor"), 200);
@@ -133,7 +142,8 @@ test.describe("Drukbox API", () => {
       await expectStatus(await serviceAccountApi.get("/hosts"), 403);
     } finally {
       await api.delete(`/service-accounts/${name}`);
-      await serviceAccountApi.dispose();
+      await replacedApi.dispose();
+      await serviceAccountApi?.dispose();
     }
   });
 

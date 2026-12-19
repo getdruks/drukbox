@@ -11,6 +11,7 @@ from core.settings import Settings, get_settings
 from hosts.models import Host, HostStatus
 from hosts.service import HostService, utc_now
 from networking.tailscale import Tailscale
+from service_accounts.models import ServiceAccount
 
 logger = logging.getLogger(__name__)
 
@@ -141,7 +142,9 @@ async def _maintain(
         try:
             async with async_session_factory() as session:
                 service = HostService(session, settings=settings, tailscale=tailscale)
-                if await service.delete_host(host_id, pool_shed=True):
+                if await service.delete_host(
+                    host_id, service_account=ServiceAccount.ADMIN, pool_shed=True
+                ):
                     removed_excess += 1
         except Exception:
             logger.exception("pool: failed to shed excess pool host_id=%s", host_id)

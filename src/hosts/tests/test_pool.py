@@ -15,6 +15,7 @@ from hosts.service import HostService, utc_now
 from providers.capabilities import Egress
 from providers.exceptions import ProviderTransportError
 from providers.exe.settings import ExeSettings
+from service_accounts.models import ServiceAccount
 
 
 @pytest.fixture
@@ -98,7 +99,9 @@ async def test_create_host_claims_pool_member_when_eligible(pooled_settings, mon
 
     async with async_session_factory() as session:
         service = HostService(session, settings=pooled_settings)
-        result = await service.get_or_create_host(env={}, image=None)
+        result = await service.get_or_create_host(
+            service_account=ServiceAccount.ADMIN, env={}, image=None
+        )
 
     assert result.id == pool_host.id
     assert result.claimed_at
@@ -117,7 +120,9 @@ async def test_pool_never_claims_or_sheds_demand_hosts(pooled_settings, monkeypa
 
     async with async_session_factory() as session:
         service = HostService(session, settings=pooled_settings)
-        result = await service.get_or_create_host(env={}, image=None)
+        result = await service.get_or_create_host(
+            service_account=ServiceAccount.ADMIN, env={}, image=None
+        )
     assert result.id != demand.id
     assert not result.claimed_at
 
@@ -132,7 +137,9 @@ async def test_create_host_falls_back_to_fresh_when_pool_empty(pooled_settings, 
 
     async with async_session_factory() as session:
         service = HostService(session, settings=pooled_settings)
-        result = await service.get_or_create_host(env={}, image=None)
+        result = await service.get_or_create_host(
+            service_account=ServiceAccount.ADMIN, env={}, image=None
+        )
 
     assert not result.claimed_at
     assert result.status == HostStatus.PROVISIONING.value
@@ -146,7 +153,9 @@ async def test_create_host_skips_pool_when_env_present(pooled_settings, monkeypa
 
     async with async_session_factory() as session:
         service = HostService(session, settings=pooled_settings)
-        result = await service.get_or_create_host(env={"SANDBOX_X": "value"}, image=None)
+        result = await service.get_or_create_host(
+            service_account=ServiceAccount.ADMIN, env={"SANDBOX_X": "value"}, image=None
+        )
 
     assert not result.claimed_at
     mocked_provision.assert_awaited_once()
@@ -164,7 +173,9 @@ async def test_create_host_skips_pool_when_provider_has_no_target(
 
     async with async_session_factory() as session:
         service = HostService(session, settings=pooled_settings)
-        result = await service.get_or_create_host(env={}, image=None, provider="stub")
+        result = await service.get_or_create_host(
+            service_account=ServiceAccount.ADMIN, env={}, image=None, provider="stub"
+        )
 
     assert not result.claimed_at
     assert result.provider == "stub"
@@ -181,7 +192,9 @@ async def test_create_host_claims_pool_member_of_the_pinned_provider(
 
     async with async_session_factory() as session:
         service = HostService(session, settings=multi_pool_settings)
-        result = await service.get_or_create_host(env={}, image=None, provider="stub")
+        result = await service.get_or_create_host(
+            service_account=ServiceAccount.ADMIN, env={}, image=None, provider="stub"
+        )
 
     assert result.id == stub_host.id
     assert result.claimed_at
@@ -199,7 +212,9 @@ async def test_create_host_never_claims_another_providers_pool_member(
 
     async with async_session_factory() as session:
         service = HostService(session, settings=multi_pool_settings)
-        result = await service.get_or_create_host(env={}, image=None, provider="stub")
+        result = await service.get_or_create_host(
+            service_account=ServiceAccount.ADMIN, env={}, image=None, provider="stub"
+        )
 
     assert result.id != exe_host.id
     assert result.provider == "stub"
@@ -316,7 +331,12 @@ async def test_create_host_skips_pool_when_given_a_cpu_and_memory_size(
     async with async_session_factory() as session:
         service = HostService(session, settings=multi_pool_settings)
         result = await service.get_or_create_host(
-            env={}, image=None, provider="exe", cpu=8, memory_gb=16
+            service_account=ServiceAccount.ADMIN,
+            env={},
+            image=None,
+            provider="exe",
+            cpu=8,
+            memory_gb=16,
         )
 
     assert result.id != pool_host.id
@@ -342,7 +362,11 @@ async def test_create_host_skips_pool_when_egress_is_public(docker_pool_settings
     async with async_session_factory() as session:
         service = HostService(session, settings=docker_pool_settings)
         result = await service.get_or_create_host(
-            env={}, image=None, provider="docker", egress=Egress.PUBLIC
+            service_account=ServiceAccount.ADMIN,
+            env={},
+            image=None,
+            provider="docker",
+            egress=Egress.PUBLIC,
         )
 
     assert result.id != pool_host.id
@@ -361,6 +385,7 @@ async def test_create_host_skips_pool_when_sized(multi_pool_settings, monkeypatc
         async with async_session_factory() as session:
             service = HostService(session, settings=multi_pool_settings)
             result = await service.get_or_create_host(
+                service_account=ServiceAccount.ADMIN,
                 env={},
                 image=None,
                 provider="stub",
@@ -383,7 +408,9 @@ async def test_create_host_skips_pool_when_image_override(pooled_settings, monke
 
     async with async_session_factory() as session:
         service = HostService(session, settings=pooled_settings)
-        result = await service.get_or_create_host(env={}, image="custom-image:tag")
+        result = await service.get_or_create_host(
+            service_account=ServiceAccount.ADMIN, env={}, image="custom-image:tag"
+        )
 
     assert not result.claimed_at
     assert result.image == "custom-image:tag"
@@ -400,7 +427,9 @@ async def test_pool_claim_overrides_pool_max_age_with_caller_expires_at(
 
     async with async_session_factory() as session:
         service = HostService(session, settings=pooled_settings)
-        claimed = await service.get_or_create_host(env={}, image=None, expires_at=caller_expires_at)
+        claimed = await service.get_or_create_host(
+            service_account=ServiceAccount.ADMIN, env={}, image=None, expires_at=caller_expires_at
+        )
 
     assert claimed.expires_at
     assert abs((claimed.expires_at - caller_expires_at).total_seconds()) < 1
@@ -418,7 +447,9 @@ async def test_pool_claim_stamps_default_lease_when_caller_omits_expires_at(
 
     async with async_session_factory() as session:
         service = HostService(session, settings=pooled_settings)
-        claimed = await service.get_or_create_host(env={}, image=None)
+        claimed = await service.get_or_create_host(
+            service_account=ServiceAccount.ADMIN, env={}, image=None
+        )
 
     lease_end = utc_now() + timedelta(seconds=pooled_settings.lease_default_ttl)
     assert claimed.expires_at
@@ -431,7 +462,9 @@ async def test_pool_claim_honors_explicit_permanent_lease(pooled_settings, monke
 
     async with async_session_factory() as session:
         service = HostService(session, settings=pooled_settings)
-        claimed = await service.get_or_create_host(env={}, image=None, permanent=True)
+        claimed = await service.get_or_create_host(
+            service_account=ServiceAccount.ADMIN, env={}, image=None, permanent=True
+        )
 
     assert not claimed.expires_at
 
@@ -444,7 +477,9 @@ async def test_concurrent_claims_dont_grab_the_same_pool_host(pooled_settings, m
     async def attempt_claim():
         async with async_session_factory() as session:
             service = HostService(session, settings=pooled_settings)
-            return await service.get_or_create_host(env={}, image=None)
+            return await service.get_or_create_host(
+                service_account=ServiceAccount.ADMIN, env={}, image=None
+            )
 
     first, second = await asyncio.gather(attempt_claim(), attempt_claim())
 
@@ -656,7 +691,9 @@ async def test_create_host_ignores_pool_when_pool_size_is_zero(monkeypatch):
 
     async with async_session_factory() as session:
         service = HostService(session)
-        result = await service.get_or_create_host(env={}, image=None)
+        result = await service.get_or_create_host(
+            service_account=ServiceAccount.ADMIN, env={}, image=None
+        )
 
     assert not result.claimed_at
     mocked_provision.assert_awaited_once()
@@ -671,7 +708,9 @@ async def test_pool_shed_skips_a_host_claimed_in_the_race(pooled_settings, monke
 
     async with async_session_factory() as session:
         service = HostService(session, settings=pooled_settings)
-        deleted = await service.delete_host(claimed.id, pool_shed=True)
+        deleted = await service.delete_host(
+            claimed.id, service_account=ServiceAccount.ADMIN, pool_shed=True
+        )
 
     assert not deleted
     delete_vm.assert_not_awaited()
