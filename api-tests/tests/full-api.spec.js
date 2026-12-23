@@ -14,6 +14,7 @@ const EXPECTED_OPENAPI_OPERATIONS = [
   "DELETE /service-accounts/{name}",
   "GET /doctor",
   "GET /hosts",
+  "GET /hosts/deleted",
   "GET /hosts/{host_id}",
   "GET /templates",
   "GET /templates/{template_id}",
@@ -187,7 +188,7 @@ test.describe("Drukbox API", () => {
 
   test("POST /hosts creates a host inline and returns it active", async () => {
     test.setTimeout(config.hostActiveTimeoutMs);
-    const data = { env: hostEnv() };
+    const data = { env: hostEnv(), labels: { suite: "api-tests" } };
     if (config.hostImage) {
       data.image = config.hostImage;
     }
@@ -334,6 +335,17 @@ test.describe("Drukbox API", () => {
 
     const missing = await expectJson(await api.get(`/hosts/${createdHost.id}`), 404);
     expect(missing.detail).toBe("host not found");
+
+    const params = {
+      since: new Date(Date.now() - 60 * 60 * 1000).toISOString(),
+      until: new Date(Date.now() + 60 * 1000).toISOString(),
+    };
+    await expectStatus(await publicApi.get("/hosts/deleted", { params }), 401);
+    const deleted = await expectJson(await api.get("/hosts/deleted", { params }), 200);
+    const record = deleted.find((host) => host.id === createdHost.id);
+    expect(record.labels).toEqual({ suite: "api-tests" });
+    expect(record.deleted_at).not.toBeNull();
+    expect(record).not.toHaveProperty("env");
   });
 
   test("template lifecycle: build, fork a host, delete", async () => {

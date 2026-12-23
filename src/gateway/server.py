@@ -102,7 +102,11 @@ class GatewayConnection(asyncssh.SSHServer):
     async def validate_public_key(self, username: str, key: asyncssh.SSHKey) -> bool:
         async with async_session_factory() as session:
             result = await session.execute(
-                select(Host).where(Host.name == username, Host.status == HostStatus.ACTIVE.value)
+                select(Host).where(
+                    Host.is_active,
+                    Host.name == username,
+                    Host.status == HostStatus.ACTIVE.value,
+                )
             )
             host = result.scalar_one_or_none()
         if host and host.public_key:

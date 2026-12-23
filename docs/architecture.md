@@ -239,7 +239,8 @@ and refuse with `409`.
 
 Two maintenance commands run as cron jobs from the same image:
 
-- `janitor` reaps expired and orphaned hosts, marks abandoned template
+- `janitor` reaps expired and orphaned hosts, removes the records of hosts
+  deleted `HOST_DELETED_RETENTION_DAYS` ago, marks abandoned template
   builds `failed`, deletes the builders that dead builds left behind, and
   deletes failed or unused templates.
 - `hosts.pool` keeps a warm pool of pre-provisioned hosts per provider

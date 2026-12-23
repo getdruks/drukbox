@@ -4,7 +4,8 @@ from unittest.mock import AsyncMock, MagicMock
 from uuid6 import uuid7
 
 from core.database import async_session_factory
-from hosts.janitor import reap_expired_hosts
+from core.settings import get_settings
+from hosts.janitor import purge_deleted_hosts, reap_expired_hosts
 from hosts.models import Host, HostStatus
 from hosts.service import HostService, utc_now
 from hosts.tests.conftest import StubVMProvider
@@ -60,7 +61,7 @@ async def test_janitor_deletes_host_past_expires_at(monkeypatch):
     assert reaped == [host.id]
 
     async with async_session_factory() as session:
-        assert not await session.get(Host, host.id)
+        assert (await session.get_one(Host, host.id)).deleted_at
 
 
 async def test_janitor_removes_the_secrets_of_an_expired_host_before_its_vm(
@@ -216,4 +217,26 @@ async def test_janitor_force_reaps_abandoned_early_state_host(monkeypatch):
     assert reaped == [host.id]
     delete_vm.assert_awaited_once_with("lb-sandbox-stuck")
     async with async_session_factory() as session:
-        assert not await session.get(Host, host.id)
+        assert (await session.get_one(Host, host.id)).deleted_at
+
+
+async def test_janitor_purges_a_host_deleted_before_the_retention_and_keeps_a_later_one():
+    old = await _create_host(name="lb-sandbox-old", status=HostStatus.ACTIVE.value, expires_at=None)
+    recent = await _create_host(
+        name="lb-sandbox-recent", status=HostStatus.ACTIVE.value, expires_at=None
+    )
+    live = await _create_host(
+        name="lb-sandbox-live", status=HostStatus.ACTIVE.value, expires_at=None
+    )
+    retention = timedelta(days=get_settings().host_deleted_retention_days)
+    async with async_session_factory() as session:
+        (await session.get_one(Host, old.id)).deleted_at = datetime.now(UTC) - retention
+        (await session.get_one(Host, recent.id)).deleted_at = datetime.now(UTC)
+        await session.commit()
+
+    assert await purge_deleted_hosts() == 1
+
+    async with async_session_factory() as session:
+        assert not await session.get(Host, old.id)
+        assert await session.get(Host, recent.id)
+        assert await session.get(Host, live.id)

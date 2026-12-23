@@ -88,6 +88,12 @@ class Settings(BaseSettings):
         validation_alias="IDEMPOTENCY_KEY_TTL_HOURS",
         description="How long an Idempotency-Key stays in force.",
     )
+    host_deleted_retention_days: int = Field(
+        default=30,
+        gt=0,
+        validation_alias="HOST_DELETED_RETENTION_DAYS",
+        description="Days that the record of a deleted host stays before the janitor removes it.",
+    )
     provisioning_grace_seconds: int = Field(
         default=600,
         gt=0,

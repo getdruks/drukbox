@@ -2,8 +2,18 @@ import uuid
 from datetime import UTC, datetime
 from enum import StrEnum
 
-from sqlalchemy import JSON, DateTime, ForeignKey, String, Text, TypeDecorator, Uuid
+from sqlalchemy import (
+    JSON,
+    ColumnElement,
+    DateTime,
+    ForeignKey,
+    String,
+    Text,
+    TypeDecorator,
+    Uuid,
+)
 from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.ext.hybrid import hybrid_property
 from sqlalchemy.orm import Mapped, mapped_column
 from sqlalchemy_encrypted_field import EncryptedJsonField, SecretsMapping
 from uuid6 import uuid7
@@ -73,6 +83,8 @@ class Host(Base):
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid7)
     env: Mapped[dict[str, str]] = mapped_column(_JSONType, default=dict)
+    # What the caller says about the host. Drukbox stores the labels and reads none.
+    labels: Mapped[dict[str, str]] = mapped_column(_JSONType, default=dict)
     secrets: Mapped[SecretsMapping] = EncryptedJsonField()
     name: Mapped[str] = mapped_column(String(100), unique=True, index=True)
     service_account: Mapped[str | None] = mapped_column(String(64))
@@ -124,6 +136,11 @@ class Host(Base):
     # tell them apart.
     pool_member: Mapped[bool] = mapped_column(default=False)
     last_error: Mapped[str] = mapped_column(Text, default="")
+    # A delete marks the row and keeps it, so that a caller can read how long the host
+    # ran. The janitor removes the row HOST_DELETED_RETENTION_DAYS later.
+    deleted_at: Mapped[datetime | None] = mapped_column(
+        UTCDateTime, nullable=True, default=None, index=True
+    )
     # Non-persisted, transient per-instance attribute. provision() assigns
     # the freshly-minted private key here so HostOut returns it exactly
     # once at create time; a subsequent GET reads a row from disk where
@@ -135,6 +152,15 @@ class Host(Base):
     def __str__(self) -> str:
         return f"{self.provider}:{self.name}"
 
+    @hybrid_property
+    def is_active(self) -> bool:
+        return not self.deleted_at
+
+    @is_active.inplace.expression
+    @classmethod
+    def _is_active(cls) -> ColumnElement[bool]:
+        return cls.deleted_at.is_(None)
+
     @classmethod
     def build_name(cls, host_id: uuid.UUID) -> str:
         return f"{_HOST_NAME_PREFIX}{host_id.hex[-_HOST_NAME_UID_CHARS:]}"
@@ -143,8 +169,8 @@ class Host(Base):
 class IdempotencyKey(Base):
     """Maps a service account's Idempotency-Key headers to the host each created.
 
-    Cascade-delete on the host means a deleted host invalidates its key — a
-    retry with the same key after the host has been torn down starts fresh.
+    A key whose host is deleted is stale: a retry with the same key after the
+    host has been torn down starts fresh.
     """
 
     __tablename__ = "idempotency_keys"

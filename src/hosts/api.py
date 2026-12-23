@@ -3,14 +3,15 @@ import uuid
 from typing import Annotated
 
 from fastapi import APIRouter, Body, Depends, Header, HTTPException, Path, Response, status
+from pydantic import AwareDatetime
 from sqlalchemy.exc import SQLAlchemyError
 
 from host_secrets.schemas import SECRET_NAME_PATTERN
+from hosts import schemas
 from hosts.auth import ServiceAccountDep, require_auth
 from hosts.deps import get_host_service
 from hosts.exceptions import HostTeardownError
 from hosts.models import Host
-from hosts.schemas import ExpiresAt, HostCreate, HostOut
 from hosts.service import HostService
 from networking.tailscale import NetworkError
 from providers import exceptions as provider_exceptions
@@ -22,11 +23,11 @@ router = APIRouter(prefix="/hosts", tags=["hosts"], dependencies=[Depends(requir
 HostServiceDep = Annotated[HostService, Depends(get_host_service)]
 
 
-@router.post("", response_model=HostOut, status_code=status.HTTP_201_CREATED)
+@router.post("", response_model=schemas.HostOut, status_code=status.HTTP_201_CREATED)
 async def create_host(
     service: HostServiceDep,
     service_account: ServiceAccountDep,
-    payload: HostCreate | None = None,
+    payload: schemas.HostCreate | None = None,
     idempotency_key: Annotated[
         str | None,
         Header(
@@ -42,7 +43,7 @@ async def create_host(
         ),
     ] = None,
 ) -> Host:
-    host_create = payload or HostCreate()
+    host_create = payload or schemas.HostCreate()
     permanent = "expires_at" in host_create.model_fields_set and not host_create.expires_at
 
     try:
@@ -61,6 +62,7 @@ async def create_host(
             cpu=host_create.cpu,
             memory_gb=host_create.memory_gb,
             egress=host_create.egress,
+            labels=host_create.labels,
         )
     except (
         provider_exceptions.UnknownProviderError,
@@ -76,12 +78,26 @@ async def create_host(
         ) from exc
 
 
-@router.get("", response_model=list[HostOut])
+@router.get("", response_model=list[schemas.HostOut])
 async def list_hosts(service: HostServiceDep, service_account: ServiceAccountDep) -> list[Host]:
     return await service.list_hosts(service_account=service_account)
 
 
-@router.get("/{host_id}", response_model=HostOut)
+@router.get("/deleted", response_model=list[schemas.DeletedHostOut])
+async def list_deleted_hosts(
+    service: HostServiceDep,
+    service_account: ServiceAccountDep,
+    since: AwareDatetime,
+    until: AwareDatetime,
+) -> list[Host]:
+    """The hosts deleted at or after ``since`` and before ``until``, oldest first. A
+    deleted host holds no secrets and no env."""
+    return await service.list_deleted_hosts(
+        service_account=service_account, since=since, until=until
+    )
+
+
+@router.get("/{host_id}", response_model=schemas.HostOut)
 async def get_host(
     host_id: uuid.UUID, service: HostServiceDep, service_account: ServiceAccountDep
 ) -> Host:
@@ -90,13 +106,13 @@ async def get_host(
     raise HTTPException(status_code=404, detail="host not found")
 
 
-@router.post("/{host_id}/renew", response_model=HostOut)
+@router.post("/{host_id}/renew", response_model=schemas.HostOut)
 async def renew_host(
     host_id: uuid.UUID,
     service: HostServiceDep,
     service_account: ServiceAccountDep,
     expires_at: Annotated[
-        ExpiresAt,
+        schemas.ExpiresAt,
         Body(
             embed=True,
             description=(

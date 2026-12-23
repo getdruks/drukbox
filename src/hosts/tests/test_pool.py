@@ -47,6 +47,7 @@ async def _pool_counts_by_provider() -> dict[str, int]:
     async with async_session_factory() as session:
         counted = await session.execute(
             select(Host.provider, func.count())
+            .where(Host.is_active)
             .where(Host.pool_member.is_(True))
             .where(Host.claimed_at.is_(None))
             .group_by(Host.provider)
@@ -238,7 +239,9 @@ async def test_create_host_refuses_a_provider_at_its_host_limit(monkeypatch, stu
         await HostService(session, settings=settings).create_host(
             env={}, image=None, provider="stub"
         )
-        counted = await session.execute(select(Host.provider, func.count()).group_by(Host.provider))
+        counted = await session.execute(
+            select(Host.provider, func.count()).where(Host.is_active).group_by(Host.provider)
+        )
 
     assert {provider: count for provider, count in counted.all()} == {"exe": 1, "stub": 1}
 
@@ -294,7 +297,9 @@ async def test_create_host_fails_when_the_provider_cannot_list_its_sleeping_vms(
             await HostService(session, settings=settings).create_host(
                 env={}, image=None, provider="stub"
             )
-        counted = await session.execute(select(func.count()).select_from(Host))
+        counted = await session.execute(
+            select(func.count()).select_from(Host).where(Host.is_active)
+        )
 
     assert not counted.scalar_one()
 
@@ -521,7 +526,9 @@ async def test_maintain_pool_sheds_excess_when_pool_size_shrinks(pooled_settings
     assert summary.removed_excess == 3
     assert summary.created == 0
     async with async_session_factory() as session:
-        result = await session.execute(select(Host).where(Host.claimed_at.is_(None)))
+        result = await session.execute(
+            select(Host).where(Host.is_active, Host.claimed_at.is_(None))
+        )
         remaining = list(result.scalars())
     assert len(remaining) == 2
 
