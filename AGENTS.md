@@ -170,6 +170,12 @@ A provider whose VMs stop after a fixed time sets `max_lifetime`.
 `DELETE /hosts/{id}` needs an admin key or the token of the host's service
 account.
 
+A delete marks the row with `deleted_at`, empties its secrets and env, and
+keeps it for `GET /hosts/deleted`. The janitor removes the row
+`HOST_DELETED_RETENTION_DAYS` later. A query for a live host filters on
+`Host.is_active`, and so does an update that must not change a deleted host.
+Removing a service account hands its deleted hosts to `admin` too.
+
 Deletion blocks early provisioning states where deletion can race VM creation.
 For VM-backed states, if `host.tailscale_device_id` is present, release that
 Tailscale device and clear the column before deleting the VM and DB row.

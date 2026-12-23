@@ -104,6 +104,7 @@ class HostService:
         cpu: int | None = None,
         memory_gb: int | None = None,
         egress: Egress = Egress.ALL,
+        labels: dict[str, str] | None = None,
     ) -> Host:
         if provider:
             registered = get_provider_names()
@@ -150,6 +151,7 @@ class HostService:
                 provider=requested_provider,
                 expires_at=expires_at,
                 permanent=permanent,
+                labels=labels,
             )
         if not host:
             host = await self.create_host(
@@ -166,6 +168,7 @@ class HostService:
                 cpu=cpu,
                 memory_gb=memory_gb,
                 egress=egress,
+                labels=labels,
             )
 
         if idempotency_key and not await self._record_idempotency_key(
@@ -191,6 +194,7 @@ class HostService:
         provider: str,
         expires_at: datetime | None = None,
         permanent: bool = False,
+        labels: dict[str, str] | None = None,
     ) -> Host | None:
         # The claim's WHERE on claimed_at is the race guard: concurrent
         # claimants resolve to one winner per row on both dialects.
@@ -198,6 +202,7 @@ class HostService:
         vm = get_vm_provider(provider)
         candidates = (
             select(Host)
+            .where(Host.is_active)
             .where(Host.provider == provider)
             .where(Host.pool_member.is_(True))
             .where(Host.claimed_at.is_(None))
@@ -215,9 +220,12 @@ class HostService:
             result = await self.session.execute(
                 update(Host)
                 .where(Host.id == candidate.id)
+                # A delete since the pick keeps the row, so the claim checks for it.
+                .where(Host.is_active)
                 .where(Host.claimed_at.is_(None))
                 .values(
                     service_account=service_account,
+                    labels=labels or {},
                     claimed_at=now,
                     updated_at=now,
                     expires_at=vm.lease_end(candidate.created_at, expires_at),
@@ -241,6 +249,7 @@ class HostService:
             await self.session.execute(
                 select(func.count())
                 .select_from(Host)
+                .where(Host.is_active)
                 .where(condition)
                 .where(Host.status != HostStatus.ERROR.value)
                 .where(or_(Host.expires_at.is_(None), Host.expires_at > utc_now()))
@@ -263,6 +272,7 @@ class HostService:
         cpu: int | None = None,
         memory_gb: int | None = None,
         egress: Egress = Egress.ALL,
+        labels: dict[str, str] | None = None,
         pool_member: bool = False,
     ) -> Host:
         # The pool maintainer calls this, not get_or_create_host, so a top-up
@@ -322,6 +332,7 @@ class HostService:
             id=uid,
             service_account=service_account,
             env=env,
+            labels=labels or {},
             secrets=secrets or {},
             name=Host.build_name(uid),
             provider=vm.name,
@@ -368,11 +379,17 @@ class HostService:
             await ttl_session.execute(
                 update(Host)
                 .where(Host.id == host.id)
+                .where(Host.is_active)
                 .where(Host.expires_at == initial_expires_at)
                 .values(expires_at=vm.lease_end(host.created_at, expires_at), updated_at=utc_now())
             )
             await ttl_session.commit()
         await self.session.refresh(host)
+        if not host.is_active:
+            # The janitor reaped a provision that ran past PROVISIONING_GRACE_SECONDS.
+            raise exceptions.ProvisioningFailedError(
+                "the host was deleted while it was provisioning"
+            )
         return host
 
     async def _lookup_idempotency_key(self, key: str, service_account: str) -> Host | None:
@@ -450,21 +467,36 @@ class HostService:
             return select(Host)
         return select(Host).where(Host.service_account == service_account)
 
+    @classmethod
+    def _active_hosts_of(cls, service_account: str) -> Select[tuple[Host]]:
+        return cls._hosts_of(service_account).where(Host.is_active)
+
     async def get_host(self, host_id: uuid.UUID, *, service_account: str) -> Host | None:
         result = await self.session.execute(
-            self._hosts_of(service_account).where(Host.id == host_id)
+            self._active_hosts_of(service_account).where(Host.id == host_id)
         )
         return result.scalar_one_or_none()
 
     async def get_host_for_update(self, host_id: uuid.UUID, *, service_account: str) -> Host | None:
         result = await self.session.execute(
-            self._hosts_of(service_account).where(Host.id == host_id).with_for_update()
+            self._active_hosts_of(service_account).where(Host.id == host_id).with_for_update()
         )
         return result.scalar_one_or_none()
 
     async def list_hosts(self, *, service_account: str) -> list[Host]:
         result = await self.session.execute(
-            self._hosts_of(service_account).order_by(Host.created_at.desc())
+            self._active_hosts_of(service_account).order_by(Host.created_at.desc())
+        )
+        return list(result.scalars())
+
+    async def list_deleted_hosts(
+        self, *, service_account: str, since: datetime, until: datetime
+    ) -> list[Host]:
+        """The hosts that a delete marked at or after ``since`` and before ``until``."""
+        result = await self.session.execute(
+            self._hosts_of(service_account)
+            .where(Host.deleted_at >= since, Host.deleted_at < until)
+            .order_by(Host.deleted_at.asc())
         )
         return list(result.scalars())
 
@@ -515,7 +547,8 @@ class HostService:
         pool_shed: bool = False,
         expired_only: bool = False,
     ) -> bool:
-        """Delete the host; return False when a maintenance guard spared it."""
+        """Delete the host; return False when a maintenance guard spared it. The row
+        stays, marked, for the caller that reads how long the host ran."""
         host = await self.get_host_for_update(host_id, service_account=service_account)
 
         if not host:
@@ -557,7 +590,16 @@ class HostService:
                     host.name,
                     host.provider,
                 )
-        await self.session.delete(host)
+        # The secrets exchange reads rows by id, so a deleted row holds nothing to hand out.
+        # An update, not an assignment: secrets that no longer decrypt must not stop it.
+        now = utc_now()
+        await self.session.execute(
+            update(Host)
+            .where(Host.id == host.id)
+            # A delete that finished first keeps its time.
+            .where(Host.is_active)
+            .values(secrets={}, env={}, deleted_at=now, updated_at=now)
+        )
         await self.session.commit()
         return True
 

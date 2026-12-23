@@ -3,7 +3,7 @@ from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock
 
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.exc import SQLAlchemyError
 from uuid6 import uuid7
 
@@ -803,7 +803,7 @@ async def test_delete_host_deletes_vm_and_record_with_service_auth(client, monke
     assert calls == [("tailscale", "n123CNTRL"), ("exe", "lb-sandbox-test")]
 
     async with async_session_factory() as session:
-        assert not await session.get(Host, host.id)
+        assert (await session.get_one(Host, host.id)).deleted_at
 
 
 async def test_delete_host_rejects_missing_or_bad_service_auth(client):
@@ -891,6 +891,119 @@ async def test_delete_host_preserves_record_when_vm_teardown_fails(client, monke
         assert await session.get(Host, host.id)
 
 
+async def test_a_deleted_host_leaves_the_api_and_stays_listed_as_deleted(client, monkeypatch):
+    monkeypatch.setattr("providers.exe.provider.ExeProvider.delete_vm", AsyncMock())
+    headers = {"Authorization": "Bearer service-token"}
+    host = await create_host_record(
+        name="lb-sandbox-test", status=HostStatus.ACTIVE.value, env={"TOKEN": "secret"}
+    )
+    async with async_session_factory() as session:
+        stored = await session.get_one(Host, host.id)
+        stored.labels = {"machine": "large"}
+        stored.secrets["anthropic"] = {"value": "sk-ant-real"}
+        stored.service_account = "ci"
+        await session.commit()
+    before = utc_now()
+
+    assert (await client.delete(f"/hosts/{host.id}", headers=headers)).status_code == 204
+
+    assert (await client.get(f"/hosts/{host.id}", headers=headers)).status_code == 404
+    assert (await client.get("/hosts", headers=headers)).json() == []
+    assert (await client.delete(f"/hosts/{host.id}", headers=headers)).status_code == 404
+    async with async_session_factory() as session:
+        stored = await session.get_one(Host, host.id)
+        assert (dict(stored.secrets), stored.env) == ({}, {})
+
+    async def list_deleted(since: datetime, until: datetime) -> list[dict]:
+        response = await client.get(
+            "/hosts/deleted",
+            headers=headers,
+            params={"since": since.isoformat(), "until": until.isoformat()},
+        )
+        assert response.status_code == 200
+        return response.json()
+
+    [deleted] = await list_deleted(before, utc_now() + timedelta(minutes=1))
+    assert (deleted["id"], deleted["labels"]) == (str(host.id), {"machine": "large"})
+    assert deleted["deleted_at"]
+    assert "env" not in deleted
+    assert await list_deleted(before - timedelta(hours=1), before) == []
+    async with async_session_factory() as session:
+        window = {"since": before, "until": utc_now() + timedelta(minutes=1)}
+        listed = HostService(session).list_deleted_hosts
+        assert [each.id for each in await listed(service_account="ci", **window)] == [host.id]
+        assert await listed(service_account="other", **window) == []
+
+
+async def _mark_deleted(host_id: uuid.UUID, at: datetime) -> None:
+    async with async_session_factory() as session:
+        await session.execute(update(Host).where(Host.id == host_id).values(deleted_at=at))
+        await session.commit()
+
+
+async def test_a_delete_keeps_the_time_of_a_delete_that_finished_first(client, monkeypatch):
+    # The commit after the Tailscale release drops the row lock, so another delete can finish.
+    monkeypatch.setattr("networking.tailscale.Tailscale.release_device", AsyncMock())
+    host = await create_host_record(
+        name="lb-sandbox-test", status=HostStatus.ACTIVE.value, tailscale_device_id="n123CNTRL"
+    )
+    first = utc_now() - timedelta(minutes=5)
+
+    async def delete_vm(name: str) -> None:
+        await _mark_deleted(host.id, first)
+
+    monkeypatch.setattr(
+        "providers.exe.provider.ExeProvider.delete_vm", AsyncMock(side_effect=delete_vm)
+    )
+
+    response = await client.delete(
+        f"/hosts/{host.id}", headers={"Authorization": "Bearer service-token"}
+    )
+
+    assert response.status_code == 204
+    async with async_session_factory() as session:
+        assert (await session.get_one(Host, host.id)).deleted_at == first
+
+
+async def test_a_claim_leaves_a_pool_host_that_was_deleted_after_the_pick(monkeypatch):
+    pool_host = await create_host_record(
+        name="lb-pool-1", status=HostStatus.ACTIVE.value, pool_member=True
+    )
+    async with async_session_factory() as session:
+        execute = session.execute
+        picked = False
+
+        async def execute_then_delete(statement, *args, **kwargs):
+            nonlocal picked
+            result = await execute(statement, *args, **kwargs)
+            if not picked:
+                picked = True
+                await _mark_deleted(pool_host.id, utc_now())
+            return result
+
+        monkeypatch.setattr(session, "execute", execute_then_delete)
+        claimed = await HostService(session)._try_claim_pool_host(
+            service_account=ServiceAccount.ADMIN, provider="exe"
+        )
+
+    assert not claimed
+    async with async_session_factory() as session:
+        assert not (await session.get_one(Host, pool_host.id)).claimed_at
+
+
+async def test_create_host_fails_when_the_host_was_deleted_while_it_was_provisioning(
+    client, monkeypatch
+):
+    async def provision(self, host: Host) -> None:
+        await _mark_deleted(host.id, utc_now())
+
+    monkeypatch.setattr("hosts.service.HostService.provision", provision)
+
+    response = await client.post("/hosts", headers={"Authorization": "Bearer service-token"})
+
+    assert response.status_code == 502
+
+
 async def test_delete_host_skips_tailscale_release_when_device_id_missing(client, monkeypatch):
     # A host without a tailscale_device_id was released already: the retry after
     # a teardown that failed at the VM step.
@@ -913,7 +1026,7 @@ async def test_delete_host_skips_tailscale_release_when_device_id_missing(client
     mocked_delete_vm.assert_awaited_once_with("lb-sandbox-test")
 
     async with async_session_factory() as session:
-        assert not await session.get(Host, host.id)
+        assert (await session.get_one(Host, host.id)).deleted_at
 
 
 async def test_delete_host_clears_tailscale_device_id_when_vm_teardown_fails(client, monkeypatch):
@@ -953,7 +1066,7 @@ async def test_delete_host_clears_tailscale_device_id_when_vm_teardown_fails(cli
     mocked_delete_device.assert_not_awaited()
 
     async with async_session_factory() as session:
-        assert not await session.get(Host, host.id)
+        assert (await session.get_one(Host, host.id)).deleted_at
 
 
 async def test_delete_host_succeeds_when_vm_already_absent_at_provider(client, monkeypatch):
@@ -979,7 +1092,7 @@ async def test_delete_host_succeeds_when_vm_already_absent_at_provider(client, m
     mocked_delete_vm.assert_awaited_once_with("lb-sandbox-test")
 
     async with async_session_factory() as session:
-        assert not await session.get(Host, host.id)
+        assert (await session.get_one(Host, host.id)).deleted_at
 
 
 async def test_delete_host_preserves_record_when_tailscale_teardown_fails(client, monkeypatch):

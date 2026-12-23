@@ -631,6 +631,7 @@ Core, optional:
 | `TEMPLATE_BUILD_TIMEOUT` | `3600` | Seconds an unfinished template build may go without a build step. The janitor marks it failed two minutes after that. A Hetzner or Boat build also gives this long to its boot and setup script together, and to each snapshot step. |
 | `TEMPLATE_FAILED_RETENTION` | `86400` | Seconds that failed template records and diagnostics remain before the janitor deletes them. |
 | `TEMPLATE_UNUSED_TTL` | `1209600` | Seconds that an available template remains after its last use, or creation when never used. |
+| `HOST_DELETED_RETENTION_DAYS` | `30` | Days that the record of a deleted host stays for `GET /hosts/deleted` before the janitor removes it. |
 | `LEASE_DEFAULT_TTL` | `86400` | Lease TTL in seconds for hosts created without an explicit `expires_at`, and the extension applied by an empty `POST /hosts/{id}/renew`. An explicit `expires_at: null` at create time opts out of expiry entirely. |
 | `IDEMPOTENCY_KEY_TTL_HOURS` | `24` | Retention period for successful `Idempotency-Key` mappings. |
 | `POOL_SIZES` | `{}` | Warm hosts to keep ready per provider, as JSON (e.g. `{"exe": 2, "hetzner": 1}`). Overrides `POOL_SIZE` for the providers it names. |

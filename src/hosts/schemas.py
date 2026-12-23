@@ -8,6 +8,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    StringConstraints,
     ValidationInfo,
     field_validator,
     model_validator,
@@ -32,6 +33,7 @@ def _expires_at_must_be_future_and_tz_aware(expires_at: datetime | None) -> date
 
 
 ExpiresAt = Annotated[datetime | None, AfterValidator(_expires_at_must_be_future_and_tz_aware)]
+Label = Annotated[str, StringConstraints(max_length=255)]
 
 
 class HostCreate(BaseModel):
@@ -41,6 +43,14 @@ class HostCreate(BaseModel):
         description="Template ID to fork from. A request names an image or a template, not both.",
     )
     env: dict[str, str] = Field(default_factory=dict)
+    labels: dict[Label, Label] = Field(
+        default_factory=dict,
+        max_length=16,
+        description=(
+            "What the caller says about the host, such as what it is for. Drukbox "
+            "reads none, and returns them only with the deleted host."
+        ),
+    )
     secrets: dict[str, SecretEntry] = Field(
         default_factory=dict,
         description=(
@@ -161,3 +171,22 @@ class HostOut(BaseModel):
     updated_at: datetime
     activated_at: datetime | None
     expires_at: datetime | None
+
+
+class DeletedHostOut(BaseModel):
+    """What a deleted host was and how long it ran. Its own shape: a field added to
+    ``HostOut`` breaks each client that builds its host record from the response."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    service_account: str | None
+    provider: str
+    labels: dict[str, str]
+    instance_type: str | None
+    cpu: int | None
+    memory_gb: int | None
+    created_at: datetime
+    activated_at: datetime | None
+    claimed_at: datetime | None
+    deleted_at: datetime

@@ -1,10 +1,12 @@
 import logging
 import uuid
+from datetime import timedelta
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 
 from core.database import async_session_factory
 from core.exceptions import ResourceNotFoundError
+from core.settings import get_settings
 from hosts.models import Host
 from hosts.service import HostService, utc_now
 from networking.tailscale import Tailscale
@@ -28,7 +30,10 @@ async def reap_expired_hosts() -> list[uuid.UUID]:
     async with async_session_factory() as session:
         now = utc_now()
         result = await session.execute(
-            select(Host.id).where(Host.expires_at.is_not(None)).where(Host.expires_at < now)
+            select(Host.id)
+            .where(Host.is_active)
+            .where(Host.expires_at.is_not(None))
+            .where(Host.expires_at < now)
         )
         expired_ids = list(result.scalars())
 
@@ -57,3 +62,17 @@ async def reap_expired_hosts() -> list[uuid.UUID]:
             await tailscale.aclose()
 
     return reaped
+
+
+async def purge_deleted_hosts() -> int:
+    """Remove the rows of the hosts that were deleted HOST_DELETED_RETENTION_DAYS ago."""
+    cutoff = utc_now() - timedelta(days=get_settings().host_deleted_retention_days)
+    async with async_session_factory() as session:
+        purged = await session.execute(
+            delete(Host).where(Host.deleted_at < cutoff).returning(Host.id)
+        )
+        count = len(purged.all())
+        await session.commit()
+    if count:
+        logger.info("janitor: purged deleted hosts: count=%s", count)
+    return count

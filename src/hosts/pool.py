@@ -61,6 +61,7 @@ async def _maintain(
         # janitor reaping.
         counted = await session.execute(
             select(Host.provider, func.count())
+            .where(Host.is_active)
             .where(Host.pool_member.is_(True))
             .where(Host.claimed_at.is_(None))
             .where(Host.status != HostStatus.ERROR.value)
@@ -80,6 +81,7 @@ async def _maintain(
                 (
                     await session.execute(
                         select(Host.id)
+                        .where(Host.is_active)
                         .where(Host.provider == provider)
                         .where(Host.pool_member.is_(True))
                         .where(Host.claimed_at.is_(None))

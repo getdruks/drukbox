@@ -32,6 +32,7 @@ removed. Admin keys act as it.
 
 - `POST /hosts` · `GET /hosts` · `GET /hosts/{id}` ·
   `POST /hosts/{id}/renew` · `DELETE /hosts/{id}`
+- `GET /hosts/deleted?since=<ISO time>&until=<ISO time>` — the hosts deleted in a window
 - `POST /templates` · `GET /templates` · `GET /templates/{id}` ·
   `DELETE /templates/{id}`
 - `POST /http-proxies` · `DELETE /http-proxies/{name}` ·
@@ -48,6 +49,20 @@ hosts. For the host of another service account, every route that takes a
 host id answers `404`. A missing id gets the same answer. An admin key
 reaches every host. Each service account has its own `Idempotency-Key`
 values. The same key from two accounts creates two hosts.
+
+`POST /hosts` takes `labels`, up to 16 pairs of strings that say what the
+host is for. Drukbox stores them and reads none.
+
+A delete marks the record of a host and keeps it for
+`HOST_DELETED_RETENTION_DAYS`. A deleted host holds no secrets and no env,
+and every route that takes a host id answers `404` for it. `GET
+/hosts/deleted` lists the hosts deleted at or after `since` and before
+`until`, oldest first. Each time needs an offset. Each host has its `id`,
+`service_account`, `provider`, `labels`, `instance_type`, `cpu`,
+`memory_gb`, `created_at`, `activated_at`, `claimed_at`, and `deleted_at`.
+Use it to read how long each host ran. A service account token lists only
+its own hosts. Percent-encode each time: a bare `+` in an offset reads as a
+space.
 
 `POST /hosts` takes `cpu` (vCPUs) and `memory_gb` to size the VM. exe and
 docker-sbx honor both, and Vercel honors `cpu`. A request for a provider that cannot size a VM this way
