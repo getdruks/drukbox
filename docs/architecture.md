@@ -166,7 +166,9 @@ fingerprint of the random part. The sandbox receives the auth variable with
 the placeholder in its boot environment, next to the caller's `env`. On every
 provider but docker-sbx it also receives `HTTPS_PROXY`, `https_proxy`, and
 `NO_PROXY`, so it sends its HTTPS through the proxy at `SECRETS_PROXY_URL`,
-and the proxy's CA in `SECRETS_PROXY_CA`, which it installs at boot. A box
+and the proxy's CA in `SECRETS_PROXY_CA`, which it installs at boot. In a
+[host that runs a service](api.md#a-host-that-runs-a-service) the image
+installs it. A box
 with a `github` secret also points git at gh for its credential and rewrites
 SSH remotes to HTTPS, so git sends the placeholder as a Basic password and
 the proxy swaps it.

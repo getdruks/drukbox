@@ -9,6 +9,8 @@ import respx
 from sqlalchemy import func, select
 
 from core.database import async_session_factory
+from core.settings import get_settings
+from host_secrets.placeholder import Placeholder
 from hosts.models import Host, HostStatus
 from hosts.service import HostService, utc_now
 from providers.base import VMCreateResult
@@ -137,16 +139,6 @@ async def test_a_service_that_stopped_fails_the_host_with_its_exit(
             400,
             "cannot have public egress",
         ),
-        (
-            {
-                "provider": "docker",
-                "image": "app:1",
-                "service": SERVICE,
-                "secrets": {"anthropic": {"value": "sk-ant-real"}},
-            },
-            400,
-            "cannot hold secrets",
-        ),
     ],
 )
 async def test_a_request_for_a_service_is_refused(client, body, status, reason):
@@ -154,6 +146,68 @@ async def test_a_request_for_a_service_is_refused(client, body, status, reason):
 
     assert response.status_code == status
     assert reason in str(response.json()["detail"])
+    assert await _host_count() == 0
+
+
+@respx.mock
+async def test_a_service_with_a_secret_starts_with_the_placeholder_and_the_proxy(
+    client, no_tailscale_settings, started
+):
+    respx.get(HEALTH).mock(return_value=httpx.Response(200))
+
+    response = await client.post(
+        "/hosts",
+        headers=AUTH,
+        json={
+            "provider": "docker",
+            "image": "app:1",
+            "env": {"NOTE": "a #1", "HTTPS_PROXY": "http://mine.test:3128"},
+            "service": SERVICE,
+            "secrets": {"anthropic": {"value": "sk-ant-real"}},
+        },
+    )
+
+    assert response.status_code == 201
+    assert response.json()["status"] == "active"
+    environment = started.await_args.kwargs["env"]
+    assert sorted(environment) == [
+        "ANTHROPIC_AUTH_TOKEN",
+        "CURL_CA_BUNDLE",
+        "HTTPS_PROXY",
+        "NODE_EXTRA_CA_CERTS",
+        "NOTE",
+        "NO_PROXY",
+        "REQUESTS_CA_BUNDLE",
+        "SECRETS_PROXY_CA",
+        "SSL_CERT_FILE",
+        "https_proxy",
+    ]
+    assert environment["NOTE"] == "a #1"
+    assert environment["HTTPS_PROXY"] == get_settings().secrets_proxy_url
+    assert "sk-ant-real" not in environment.values()
+    placeholder = Placeholder.read(environment["ANTHROPIC_AUTH_TOKEN"])
+    async with async_session_factory() as session:
+        host = (await session.scalars(select(Host))).one()
+    assert (placeholder.host_id, placeholder.service) == (host.id, "anthropic")
+    assert placeholder.matches(host.secrets["anthropic"]["placeholder_fingerprint"])
+
+
+async def test_a_service_with_a_secret_needs_the_proxy(client, monkeypatch):
+    monkeypatch.setattr(get_settings(), "secrets_proxy_url", "")
+
+    response = await client.post(
+        "/hosts",
+        headers=AUTH,
+        json={
+            "provider": "docker",
+            "image": "app:1",
+            "service": SERVICE,
+            "secrets": {"anthropic": {"value": "sk-ant-real"}},
+        },
+    )
+
+    assert response.status_code == 409
+    assert response.json()["error_code"] == "SECRETS_PROXY_NOT_CONFIGURED"
     assert await _host_count() == 0
 
 

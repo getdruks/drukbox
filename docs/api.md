@@ -112,9 +112,35 @@ It runs no sshd, so no caller reaches it over SSH.
 
 The request names an `image`: `422` with none, and so with a `template`. The
 docker provider alone offers `service`. For another provider the answer is
-`400` before any host or VM exists. `service` with `egress: public` or with
-`secrets` is refused with `400` as well. The `env` of such a host is the
+`400` before any host or VM exists. `service` with `egress: public` is
+refused with `400` as well. The `env` of such a host is the
 environment of its container, so a value can hold a `#` or a quote.
+
+Such a host can hold `secrets`. Its container starts with the placeholder
+of each secret in the variable of its entry, and with the variables of a
+sandbox with secrets: `HTTPS_PROXY`, `https_proxy`, `NO_PROXY`,
+`SECRETS_PROXY_CA`, `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`
+and `NODE_EXTRA_CA_CERTS`. These win over the `env` of the request, so an
+`HTTPS_PROXY` or a `NO_PROXY` of the caller is lost. A host with no secret
+gets none of them. With a secret, the HTTPS of the container goes through
+the [secrets proxy](deploy.md#the-secrets-exchange-and-the-secrets-proxy),
+but for the names in `NO_PROXY`. Drukbox runs no code in the container, so the entrypoint of the image installs the
+certificate of the proxy before the command starts:
+
+1. When `SECRETS_PROXY_CA` is set, decode it from base64 and write it to
+   `/usr/local/share/ca-certificates/drukbox.crt`.
+2. Run `update-ca-certificates`, so that the bundle at
+   `/etc/ssl/certs/ca-certificates.crt` holds it.
+3. Stop when one of the two fails.
+
+The entrypoint needs root for these steps, `base64`, and the package
+`ca-certificates`. An image that skips them fails each HTTPS call to a host
+name with a registered secret or a route, on the certificate. The trust
+variables point to the bundle at that path, so a client that reads one of
+them and finds no file there, as httpx does, fails each HTTPS call. A client
+that does not read `HTTPS_PROXY` sends the placeholder to the upstream. Drukbox
+does not set up git for a `github` secret in such a host: the image does
+that too.
 
 The response of the host has the fields of each host and none for the
 service. `external_ssh_host`, `ssh_username` and `known_hosts` are empty, and
