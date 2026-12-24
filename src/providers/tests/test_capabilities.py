@@ -102,11 +102,15 @@ async def test_the_proxy_injection_hands_the_box_its_placeholder_the_proxy_and_t
     monkeypatch.setattr(get_settings(), "secrets_proxy_url", "http://proxy.test:8880")
     monkeypatch.setattr(get_settings(), "secrets_proxy_ca_file", str(certificate))
     placeholder = Placeholder.mint(uuid.uuid4(), "anthropic")
+    injection = capabilities.ProxyInjection()
 
-    environment = await capabilities.ProxyInjection().put_secret(
+    environment = await injection.put_secret(
         vm="sb-one", service=CATALOG["anthropic"], placeholder=placeholder, value=""
     )
 
+    assert injection.get_environment() == {
+        name: value for name, value in environment.items() if name != "ANTHROPIC_AUTH_TOKEN"
+    }
     assert environment == {
         "ANTHROPIC_AUTH_TOKEN": str(placeholder),
         "HTTPS_PROXY": "http://proxy.test:8880",

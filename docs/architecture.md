@@ -171,7 +171,9 @@ and the proxy's CA in `SECRETS_PROXY_CA`, which it installs at boot. In a
 installs it. A box
 with a `github` secret also points git at gh for its credential and rewrites
 SSH remotes to HTTPS, so git sends the placeholder as a Basic password and
-the proxy swaps it.
+the proxy swaps it. A
+[secret added to a running host](api.md#add-secrets-to-a-running-host) gets
+its placeholder the same way, and the caller carries it to the host.
 The proxy is the official mitmproxy image with the addon in `deploy/proxy` built in.
 It terminates TLS only for the hosts the exchange lists at `/upstreams`, the
 hosts with a registered secret, and tunnels every other host blind. For a

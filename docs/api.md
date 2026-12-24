@@ -38,6 +38,7 @@ removed. Admin keys act as it.
   `DELETE /templates/{id}`
 - `POST /http-proxies` · `DELETE /http-proxies/{name}` ·
   `POST|DELETE /http-proxies/{name}/hosts/{host_id}`
+- `POST /hosts/{host_id}/secrets` — add secrets to a running host
 - `POST /hosts/{host_id}/secrets/{service}/refresh` — refresh one secret
 - `GET /doctor` — read-only dependency diagnostics
 - `GET /healthz` — unauthenticated liveness probe
@@ -122,10 +123,12 @@ sandbox with secrets: `HTTPS_PROXY`, `https_proxy`, `NO_PROXY`,
 `SECRETS_PROXY_CA`, `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`
 and `NODE_EXTRA_CA_CERTS`. These win over the `env` of the request, so an
 `HTTPS_PROXY` or a `NO_PROXY` of the caller is lost. A host with no secret
-gets none of them. With a secret, the HTTPS of the container goes through
-the [secrets proxy](deploy.md#the-secrets-exchange-and-the-secrets-proxy),
-but for the names in `NO_PROXY`. Drukbox runs no code in the container, so the entrypoint of the image installs the
-certificate of the proxy before the command starts:
+and without `accepts_secrets` gets none of them. With a secret, the HTTPS of
+the container goes through the
+[secrets proxy](deploy.md#the-secrets-exchange-and-the-secrets-proxy), but
+for the names in `NO_PROXY`. Drukbox runs no code in the container, so the
+entrypoint of the image installs the certificate of the proxy before the
+command starts:
 
 1. When `SECRETS_PROXY_CA` is set, decode it from base64 and write it to
    `/usr/local/share/ca-certificates/drukbox.crt`.
@@ -186,6 +189,67 @@ an admin key. The API sends no `Authorization` header to the exchange.
 - `409` with `SECRET_STATIC`: The secret has a static value.
 - `503` with `SECRET_REFRESH` and `Retry-After`: The exchange did not
   answer, or the issuer or provider did not supply a value.
+
+## Add secrets to a running host
+
+A host gets its secrets at its start. A host that was made with
+`accepts_secrets: true` can get more while it runs. It starts with the
+variables of the secrets proxy, with or without `secrets`, so its HTTPS goes
+through the proxy from its start. `accepts_secrets` is refused with `400` for
+a host with `egress: public` and on a provider that holds the value of a
+secret, and with `409` `SECRETS_PROXY_NOT_CONFIGURED` when no proxy is set.
+The entrypoint of the image of a
+[host that runs a service](#a-host-that-runs-a-service) must install the
+certificate of the proxy also when the host starts with no secret.
+
+`POST /hosts/{host_id}/secrets` takes `secrets`, with the mapping and the
+rules of `secrets` in `POST /hosts`:
+
+```json
+{
+  "secrets": {
+    "mail-7f3a": {
+      "host": "mail.example.com",
+      "auth_variable": "MAIL_7F3A_TOKEN",
+      "issuer": {
+        "url": "https://issuer.example/tokens/7f3a",
+        "headers": {"Authorization": "Bearer …"},
+        "refresh": "45m"
+      }
+    }
+  }
+}
+```
+
+The answer is `201` with the placeholder of each name:
+
+```json
+{"mail-7f3a": "drk.<host id>.mail-7f3a.<random>"}
+```
+
+Drukbox stores the entries and changes nothing in the host: it writes no
+variable, and nothing starts again. The caller carries each placeholder to
+the code in the host, which sends it as the credential of a request to the
+host name of the secret. The placeholder is in this answer only. Drukbox
+keeps its fingerprint, so an answer that the caller did not get cannot be
+asked for again: add the secret under a new name. The request stores all its
+entries or none. The caller sends the token of the host's service account or
+an admin key.
+
+- `404` with `NOT_FOUND`: The host does not exist, or it belongs to another
+  service account.
+- `409` with `SECRETS_NOT_ACCEPTED`: The host was made without
+  `accepts_secrets`.
+- `409` with `SECRET_EXISTS`: The host already holds a secret of one of the
+  names. No entry is replaced.
+- `409` with `HOST_STATE`: The host is not `active`.
+- `422`: A name or an entry is not valid, or `secrets` is empty.
+
+The proxy reads the host names of all secrets at most every 5 seconds, and it
+decides for each new connection whether it ends the TLS. So a secret whose
+host name no host held before works on a connection that the client opens
+after that. On a connection that was open before, the upstream gets the
+placeholder.
 
 ## The secrets exchange
 

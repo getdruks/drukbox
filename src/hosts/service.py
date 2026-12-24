@@ -17,7 +17,7 @@ from core.exceptions import ResourceNotFoundError
 from core.settings import Settings, get_settings
 from gateway.settings import GatewaySettings
 from host_secrets import catalog
-from host_secrets.exceptions import SecretsProxyNotConfiguredError, SecretStaticError
+from host_secrets import exceptions as secret_exceptions
 from host_secrets.placeholder import Placeholder
 from hosts import exceptions
 from hosts.models import Host, HostStatus, IdempotencyKey
@@ -94,6 +94,7 @@ class HostService:
         service_account: str,
         env: dict[str, str],
         secrets: dict[str, dict[str, Any]] | None = None,
+        accepts_secrets: bool = False,
         image: str | None,
         template: uuid.UUID | None = None,
         expires_at: datetime | None = None,
@@ -139,6 +140,7 @@ class HostService:
         customized = (
             env
             or secrets
+            or accepts_secrets
             or image
             or template
             or instance_type
@@ -160,6 +162,7 @@ class HostService:
                 service_account=service_account,
                 env=env,
                 secrets=secrets,
+                accepts_secrets=accepts_secrets,
                 image=image,
                 template=template,
                 expires_at=expires_at,
@@ -265,6 +268,7 @@ class HostService:
         service_account: str | None = None,
         env: dict[str, str],
         secrets: dict[str, dict[str, Any]] | None = None,
+        accepts_secrets: bool = False,
         image: str | None,
         template: uuid.UUID | None = None,
         expires_at: datetime | None = None,
@@ -309,16 +313,21 @@ class HostService:
                 )
         if egress == Egress.PUBLIC:
             resolve_capability(vm, PublicEgressCapability)
-            if secrets:
+            if secrets or accepts_secrets:
                 # The box dials the secrets proxy at a private address, which
                 # the rules of a host with public egress refuse.
                 raise provider_exceptions.CapabilityUnsupportedError(
                     "a host with public egress cannot hold secrets: "
                     "it cannot reach the secrets proxy"
                 )
+        if accepts_secrets and vm.secrets.needs_value:
+            # A host of such a provider gets the value of a secret, not a placeholder.
+            raise provider_exceptions.CapabilityUnsupportedError(
+                f"provider {vm.name!r} gives no secret to a running host"
+            )
         proxy = self.settings.secrets_proxy_url and self.settings.secrets_proxy_ca_file
-        if secrets and not vm.secrets.needs_value and not proxy:
-            raise SecretsProxyNotConfiguredError(
+        if (secrets or accepts_secrets) and not vm.secrets.needs_value and not proxy:
+            raise secret_exceptions.SecretsProxyNotConfiguredError(
                 "SECRETS_PROXY_URL and SECRETS_PROXY_CA_FILE must name the proxy that "
                 "sandboxes dial and its certificate"
             )
@@ -347,6 +356,7 @@ class HostService:
             env=env,
             labels=labels or {},
             secrets=secrets or {},
+            accepts_secrets=accepts_secrets,
             name=Host.build_name(uid),
             provider=vm.name,
             image=image or vm.default_image,
@@ -548,9 +558,43 @@ class HostService:
             raise ResourceNotFoundError("secret not found")
 
         if "value" in host.secrets[service]:
-            raise SecretStaticError(f"secret {service} has a static value")
+            raise secret_exceptions.SecretStaticError(f"secret {service} has a static value")
 
         await SecretsExchange.from_settings().refresh(host.id, service)
+
+    async def add_secrets(
+        self, host_id: uuid.UUID, secrets: dict[str, dict[str, Any]], *, service_account: str
+    ) -> dict[str, str]:
+        """Stores new secrets on a running host and returns the placeholder of each.
+        Nothing changes in the host: the caller carries each placeholder to it."""
+        host = await self.get_host_for_update(host_id, service_account=service_account)
+
+        if not host:
+            raise ResourceNotFoundError("host not found")
+
+        if not host.accepts_secrets:
+            raise secret_exceptions.SecretsNotAcceptedError(
+                "the host was not created with accepts_secrets"
+            )
+
+        if host.status != HostStatus.ACTIVE.value:
+            # provision still writes the entries of a host that it makes.
+            raise exceptions.HostStateError(
+                f"cannot add a secret to a host in status {host.status}"
+            )
+
+        if taken := sorted(secrets.keys() & host.secrets.keys()):
+            # A replaced entry would end a placeholder that the host still holds.
+            raise secret_exceptions.SecretExistsError(f"the host already holds: {', '.join(taken)}")
+
+        placeholders: dict[str, str] = {}
+        for name, entry in secrets.items():
+            placeholder = Placeholder.mint(host.id, name)
+            host.secrets[name] = {**entry, "placeholder_fingerprint": placeholder.fingerprint}
+            placeholders[name] = str(placeholder)
+        host.updated_at = utc_now()
+        await self.session.commit()
+        return placeholders
 
     async def delete_host(
         self,
@@ -654,6 +698,8 @@ class HostService:
             setup_script = _SANDBOX_BOOTSTRAP_SCRIPT
 
         try:
+            if host.accepts_secrets:
+                environment.update(vm.secrets.get_environment())
             environment.update(await self.put_secrets(host, vm))
             if not host.service:
                 # The env of a service is the environment of its container. No file
