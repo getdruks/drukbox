@@ -78,7 +78,10 @@ covered in [Networking](networking.md). The security-relevant summary:
 - **Docker shares the daemon host's identity.** A sandbox published on a
   non-loopback `DOCKER_SSH_HOST` is reachable by everything that
   reaches that address. On a tailnet it has no device of its own, so ACL
-  tags cannot scope it. Each sandbox's key is the only boundary.
+  tags cannot scope it. Each sandbox's key is the only boundary. A host
+  that runs a service has no key: everything that reaches that address
+  reaches its port. So the service checks its own callers. Keep
+  `DOCKER_SSH_HOST` on loopback or on a private address.
 - **First-keyscan MITM window.** Off the tailnet, the `known_hosts`
   material is scanned over the public network and carries the usual
   trust-on-first-use window. Put the provider on the tailnet to run the

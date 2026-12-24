@@ -22,7 +22,10 @@ that true:
   is the caller's job. Drukbox connects over SSH in two cases only. It
   connects to a Hetzner or Boat template builder. For docker-sbx, the
   gateway opens an SSH tunnel into the host for the caller's port
-  forwarding; the caller's sessions run through `sbx exec`.
+  forwarding; the caller's sessions run through `sbx exec`. A host that
+  runs a service is the second kind of host: Drukbox starts its one
+  command, sends a `GET` to its health path until it answers, and hands
+  back where its port is published. It does nothing else in that host.
 - **Provider knowledge stays in the provider package.** Each package
   carries the fixes for that provider's sharp edges (EC2's
   split-horizon DNS, exe.dev's command escaping, Tailscale's

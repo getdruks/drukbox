@@ -15,6 +15,7 @@ const EXPECTED_OPENAPI_OPERATIONS = [
   "GET /hosts",
   "GET /hosts/deleted",
   "GET /hosts/{host_id}",
+  "GET /hosts/{host_id}/service",
   "GET /templates",
   "GET /templates/{template_id}",
   "PATCH /service-accounts/{name}",

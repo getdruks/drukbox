@@ -63,6 +63,7 @@ async def create_host(
             memory_gb=host_create.memory_gb,
             egress=host_create.egress,
             labels=host_create.labels,
+            service=host_create.service.model_dump() if host_create.service else None,
         )
     except (
         provider_exceptions.UnknownProviderError,
@@ -104,6 +105,19 @@ async def get_host(
     if host := await service.get_host(host_id, service_account=service_account):
         return host
     raise HTTPException(status_code=404, detail="host not found")
+
+
+@router.get("/{host_id}/service", response_model=schemas.ServiceOut)
+async def get_service_of_host(
+    host_id: uuid.UUID, service: HostServiceDep, service_account: ServiceAccountDep
+) -> schemas.ServiceOut:
+    """The service of a host and where its port is published."""
+    host = await service.get_host(host_id, service_account=service_account)
+    if not host:
+        raise HTTPException(status_code=404, detail="host not found")
+    if not host.service:
+        raise HTTPException(status_code=404, detail="host has no service")
+    return schemas.ServiceOut(**host.service, http_host=host.http_host, http_port=host.http_port)
 
 
 @router.post("/{host_id}/renew", response_model=schemas.HostOut)

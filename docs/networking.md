@@ -19,6 +19,10 @@ provider:
 
 Callers pick whichever path they can reach and dial it themselves.
 
+A host that runs a service has no SSH path: `external_ssh_host` is empty and
+`internal_ssh_host` is null. Its HTTP address is in the answer of
+`GET /hosts/{id}/service`.
+
 ## On the tailnet: the overlay is the security model
 
 Per sandbox, drukbox mints an ephemeral, tag-scoped Tailscale auth key
