@@ -142,7 +142,9 @@ box must lose it at once.
 A box with secrets trusts the proxy's CA for the registered hosts. Whoever
 holds the CA key can impersonate any host to that box. The key lives in the
 proxy's volume. Guard it like `SECRETS_KEY`. The API reads only the public
-certificate, from `SECRETS_PROXY_CA_FILE`.
+certificate, from `SECRETS_PROXY_CA_FILE`. A
+[host that runs a service](api.md#a-host-that-runs-a-service) trusts the CA
+only when its image installs the certificate.
 
 `POST /hosts` never returns a secret. A validation response omits the rejected
 input, so a bad value or a bad issuer header does not reach the caller. An

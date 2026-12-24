@@ -307,13 +307,6 @@ class HostService:
                     "a host that runs a service cannot have public egress: "
                     "its image may not hold nft"
                 )
-            if secrets:
-                # Only the entrypoint of the sandbox image installs the
-                # certificate of the secrets proxy.
-                raise provider_exceptions.CapabilityUnsupportedError(
-                    "a host that runs a service cannot hold secrets: "
-                    "its image does not install the certificate of the secrets proxy"
-                )
         if egress == Egress.PUBLIC:
             resolve_capability(vm, PublicEgressCapability)
             if secrets:

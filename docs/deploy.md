@@ -533,7 +533,9 @@ and installs it at boot with `update-ca-certificates`. `SSL_CERT_FILE`,
 `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`, and `NODE_EXTRA_CA_CERTS` point curl,
 Python, and Node at it. A sandbox with a `github` secret gets the placeholder
 in `GH_TOKEN`, git pointed at gh, and SSH remotes rewritten to HTTPS. That
-sandbox needs `git` and `gh`. The docker sandbox image has both. Keep
+sandbox needs `git` and `gh`. The docker sandbox image has both. A
+[host that runs a service](api.md#a-host-that-runs-a-service) gets the same
+variables, and its image installs the certificate itself. Keep
 `flow_detail` at `1` or below. A
 higher level prints request headers, and after the swap those carry the
 real credential. Real credentials exist in three places only. They are

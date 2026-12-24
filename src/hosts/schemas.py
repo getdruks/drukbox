@@ -61,8 +61,9 @@ class HostCreate(BaseModel):
         default=None,
         description=(
             "The host runs this command and has no sshd. It names an `image`. Only the "
-            "docker provider offers it, and such a host cannot hold `secrets` or have "
-            "public egress. Read where the port is published at `/hosts/{id}/service`."
+            "docker provider offers it, and such a host cannot have public egress. Its "
+            "image installs the certificate of the secrets proxy when the host holds "
+            "`secrets`. Read where the port is published at `/hosts/{id}/service`."
         ),
     )
     env: dict[str, str] = Field(default_factory=dict)
