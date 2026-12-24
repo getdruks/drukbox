@@ -50,6 +50,10 @@ Subclass `providers.base.VMProvider` and implement:
   populate `private_key` only if the provider mints per-VM key
   material (it is returned once and never persisted)
 - `delete_vm(name)` — raise `ProviderNotFoundError` for unknown VMs
+- `ServiceCapability`, only for a provider that runs a host with a service:
+  `create_service(...)` returns the HTTP address in `http_host` and
+  `http_port` of `VMCreateResult`, `get_service_exit(name)` says how a
+  service stopped, and `service_ready_timeout_seconds` bounds the wait
 - `diagnose() -> str` — one cheap, read-only call that proves auth and
   reachability (whoami / caller-identity class). Return a short detail
   string; raise on failure and let the orchestrator classify it

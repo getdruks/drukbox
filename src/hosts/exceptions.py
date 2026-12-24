@@ -32,3 +32,7 @@ class ProvisioningFailedError(AppException):
 
 class HostKeyScanError(Exception):
     pass
+
+
+class ServiceNotReadyError(Exception):
+    pass

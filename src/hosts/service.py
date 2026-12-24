@@ -26,6 +26,7 @@ from networking.tailscale import (
     NetworkError,
     Tailscale,
 )
+from providers import capabilities
 from providers import exceptions as provider_exceptions
 from providers.base import VMProvider
 from providers.capabilities import Egress, PublicEgressCapability, resolve_capability
@@ -105,6 +106,7 @@ class HostService:
         memory_gb: int | None = None,
         egress: Egress = Egress.ALL,
         labels: dict[str, str] | None = None,
+        service: dict[str, Any] | None = None,
     ) -> Host:
         if provider:
             registered = get_provider_names()
@@ -169,6 +171,7 @@ class HostService:
                 memory_gb=memory_gb,
                 egress=egress,
                 labels=labels,
+                service=service,
             )
 
         if idempotency_key and not await self._record_idempotency_key(
@@ -273,6 +276,7 @@ class HostService:
         memory_gb: int | None = None,
         egress: Egress = Egress.ALL,
         labels: dict[str, str] | None = None,
+        service: dict[str, Any] | None = None,
         pool_member: bool = False,
     ) -> Host:
         # The pool maintainer calls this, not get_or_create_host, so a top-up
@@ -294,6 +298,22 @@ class HostService:
             raise provider_exceptions.UnsupportedSizingError(
                 f"provider {vm.name!r} does not support a per-request memory_gb"
             )
+        if service:
+            resolve_capability(vm, capabilities.ServiceCapability)
+            if egress == Egress.PUBLIC:
+                # The rules of public egress are loaded with nft inside the
+                # container, and only the sandbox image is sure to have it.
+                raise provider_exceptions.CapabilityUnsupportedError(
+                    "a host that runs a service cannot have public egress: "
+                    "its image may not hold nft"
+                )
+            if secrets:
+                # Only the entrypoint of the sandbox image installs the
+                # certificate of the secrets proxy.
+                raise provider_exceptions.CapabilityUnsupportedError(
+                    "a host that runs a service cannot hold secrets: "
+                    "its image does not install the certificate of the secrets proxy"
+                )
         if egress == Egress.PUBLIC:
             resolve_capability(vm, PublicEgressCapability)
             if secrets:
@@ -342,6 +362,7 @@ class HostService:
             cpu=cpu,
             memory_gb=memory_gb,
             egress=egress.value,
+            service=service,
             status=HostStatus.PROVISIONING.value,
             created_at=now,
             updated_at=now,
@@ -641,7 +662,10 @@ class HostService:
 
         try:
             environment.update(await self.put_secrets(host, vm))
-            get_persist(environment)
+            if not host.service:
+                # The env of a service is the environment of its container. No file
+                # holds it, so the rule of /etc/environment does not apply.
+                get_persist(environment)
         except IssuerRefusedError as exc:
             await self.mark_failed(host, exc)
             raise
@@ -664,17 +688,28 @@ class HostService:
             )
             return
         try:
-            vm_result = await vm.create_vm(
-                name=host.name,
-                image=host.image,
-                env=environment,
-                setup_script=setup_script,
-                instance_type=host.instance_type,
-                disk_gb=host.disk_gb,
-                cpu=host.cpu,
-                memory_gb=host.memory_gb,
-                egress=Egress(host.egress),
-            )
+            if host.service:
+                vm_result = await resolve_capability(
+                    vm, capabilities.ServiceCapability
+                ).create_service(
+                    name=host.name,
+                    image=host.image,
+                    env=environment,
+                    command=host.service["command"],
+                    port=host.service["port"],
+                )
+            else:
+                vm_result = await vm.create_vm(
+                    name=host.name,
+                    image=host.image,
+                    env=environment,
+                    setup_script=setup_script,
+                    instance_type=host.instance_type,
+                    disk_gb=host.disk_gb,
+                    cpu=host.cpu,
+                    memory_gb=host.memory_gb,
+                    egress=Egress(host.egress),
+                )
         except provider_exceptions.ProviderUnavailableError as exc:
             # The caller asks again later, and a new host replaces this one.
             await self.mark_failed(host, exc)
@@ -688,6 +723,8 @@ class HostService:
         host.external_ssh_port = vm_result.ssh_port
         host.ssh_username = vm_result.ssh_username
         host.public_key = vm_result.public_key or ""
+        host.http_host = vm_result.http_host
+        host.http_port = vm_result.http_port
         if vm.gateway_process_class:
             # The gateway is the SSH path for hosts of a gateway provider.
             # The username names the host; the per-host key is the credential.
@@ -718,12 +755,18 @@ class HostService:
             await self.session.commit()
 
         try:
-            known_hosts_data = await self.scan_known_hosts(host)
-        except exceptions.HostKeyScanError as exc:
+            if host.service:
+                await self.wait_for_service(host, host.service["health_path"])
+            else:
+                host.known_hosts = (await self.scan_known_hosts(host)).decode("utf-8")
+        except (
+            exceptions.HostKeyScanError,
+            exceptions.ServiceNotReadyError,
+            provider_exceptions.ProviderError,
+        ) as exc:
             await self.mark_failed(host, exc)
             return
 
-        host.known_hosts = known_hosts_data.decode("utf-8")
         host.status = HostStatus.ACTIVE.value
         host.activated_at = utc_now()
         host.updated_at = utc_now()
@@ -807,3 +850,34 @@ class HostService:
                 detail = "; ".join(filter(None, errors)) or "empty output"
                 raise exceptions.HostKeyScanError(f"ssh-keyscan never returned host keys: {detail}")
             await asyncio.sleep(0.5)
+
+    async def wait_for_service(self, host: Host, health_path: str) -> None:
+        """Ask the health path of the service until it answers 200. A service that
+        stopped ends the wait at once, with its exit code and the end of its log."""
+        vm = resolve_capability(get_vm_provider(host.provider), capabilities.ServiceCapability)
+        url = httpx.URL(
+            scheme="http",
+            host=host.http_host,
+            port=host.http_port,
+            path=health_path,
+        )
+        deadline = time.monotonic() + vm.service_ready_timeout_seconds
+        async with httpx.AsyncClient(timeout=5) as client:
+            while True:
+                try:
+                    # Only the status is read: a body with no end cannot hold the wait.
+                    async with client.stream("GET", url) as response:
+                        status = response.status_code
+                except httpx.HTTPError as error:
+                    answer = f"{type(error).__name__}: {error}"
+                else:
+                    if status == 200:
+                        return
+                    answer = f"status {status}"
+                if stopped := await vm.get_service_exit(host.name):
+                    raise exceptions.ServiceNotReadyError(f"the service stopped: {stopped}")
+                if time.monotonic() >= deadline:
+                    raise exceptions.ServiceNotReadyError(
+                        f"the service never answered 200 on {health_path}: {answer}"
+                    )
+                await asyncio.sleep(0.5)

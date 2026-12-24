@@ -33,6 +33,7 @@ removed. Admin keys act as it.
 - `POST /hosts` · `GET /hosts` · `GET /hosts/{id}` ·
   `POST /hosts/{id}/renew` · `DELETE /hosts/{id}`
 - `GET /hosts/deleted?since=<ISO time>&until=<ISO time>` — the hosts deleted in a window
+- `GET /hosts/{id}/service` — the service of a host and where its port is published
 - `POST /templates` · `GET /templates` · `GET /templates/{id}` ·
   `DELETE /templates/{id}`
 - `POST /http-proxies` · `DELETE /http-proxies/{name}` ·
@@ -78,6 +79,61 @@ request with `secrets` is refused with `400` as well: the secrets proxy
 listens on a private address. A `public` request never claims a warm host. The
 response carries `egress`, so a caller can confirm what it got. See
 [Hosts with public egress](deploy.md#hosts-with-public-egress).
+
+## A host that runs a service
+
+`POST /hosts` takes `service`. Such a host is one command with one HTTP port.
+It runs no sshd, so no caller reaches it over SSH.
+
+```json
+{
+  "image": "ghcr.io/example/app:1.2.0",
+  "env": {"APP_MODE": "box"},
+  "expires_at": null,
+  "service": {
+    "command": ["app", "serve", "--host", "0.0.0.0", "--port", "8000"],
+    "port": 8000,
+    "health_path": "/health"
+  }
+}
+```
+
+- `command` runs in the container, in place of the command of the image. The
+  entrypoint of the image stays. The command must listen on all addresses of
+  the container: a command that listens on `127.0.0.1` is not reachable
+  through the published port.
+- `port` is the TCP port that the command listens on in the container.
+- `health_path` starts with `/` and is a path only, with no query and no
+  fragment. Drukbox sends a `GET` to it until it answers
+  `200`, and the host is `active` only then. A service that does not answer
+  within `DOCKER_SERVICE_READY_TIMEOUT_SECONDS` fails the host, and
+  `last_error` gives the last answer. A command that stopped gives its exit
+  code and the end of its log.
+
+The request names an `image`: `422` with none, and so with a `template`. The
+docker provider alone offers `service`. For another provider the answer is
+`400` before any host or VM exists. `service` with `egress: public` or with
+`secrets` is refused with `400` as well. The `env` of such a host is the
+environment of its container, so a value can hold a `#` or a quote.
+
+The response of the host has the fields of each host and none for the
+service. `external_ssh_host`, `ssh_username` and `known_hosts` are empty, and
+`private_key` is null. `GET /hosts/{id}/service` answers the service and where
+its port is published:
+
+```json
+{
+  "command": ["app", "serve", "--host", "0.0.0.0", "--port", "8000"],
+  "port": 8000,
+  "health_path": "/health",
+  "http_host": "127.0.0.1",
+  "http_port": 49213
+}
+```
+
+`http_host` is `DOCKER_SSH_HOST`. The route answers `404` for a host with no
+service. `command` is in this answer, so put no secret in it. Drukbox does
+not start a service again that stopped: delete the host and make a new one.
 
 `POST /hosts` returns `503` with `CAPACITY` and `Retry-After` when the
 provider has `HOST_LIMITS` live hosts, or when the caller's service account

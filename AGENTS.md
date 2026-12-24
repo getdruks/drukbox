@@ -145,7 +145,9 @@ Lifecycle states are defined in `hosts.models.HostStatus`:
 `POST /hosts` runs the full provision inline: ask the network provider for join
 credentials, ask the VM provider to create the VM, poll the Tailscale API for
 the new device by hostname, capture its device ID, ssh-keyscan the host,
-mark it `active`, and return `201 Created`. If any step errors, the host row
+mark it `active`, and return `201 Created`. A host with `service` has no sshd,
+so no keyscan runs: the provision asks its health path until it answers `200`
+(`HostService.wait_for_service`). If any step errors, the host row
 is left in `error` state and the response is `502 Bad Gateway`. When the VM
 provider is unavailable for a moment (`ProviderUnavailableError`), the response
 is `503` with `Retry-After` instead.
