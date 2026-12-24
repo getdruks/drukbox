@@ -20,7 +20,10 @@ that true:
   host and does not own a runtime inside the VM. It creates a Linux user
   only on Hetzner, when `HETZNER_SSH_USERNAME` is not `root`. Everything
   past the SSH handshake is the caller's job. A template builder is the
-  one machine that Drukbox connects to over SSH.
+  one machine that Drukbox connects to over SSH. A host that runs a
+  service is the second kind of host: Drukbox starts its one command,
+  sends a `GET` to its health path until it answers, and hands back where
+  its port is published. It does nothing else in that host.
 - **Provider knowledge stays in the provider package.** Each package
   carries the fixes for that provider's sharp edges (EC2's
   split-horizon DNS, exe.dev's command escaping, Tailscale's

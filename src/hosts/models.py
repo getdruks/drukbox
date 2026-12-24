@@ -1,6 +1,7 @@
 import uuid
 from datetime import UTC, datetime
 from enum import StrEnum
+from typing import Any
 
 from sqlalchemy import (
     JSON,
@@ -99,6 +100,12 @@ class Host(Base):
     cpu: Mapped[int | None] = mapped_column(nullable=True, default=None)
     memory_gb: Mapped[int | None] = mapped_column(nullable=True, default=None)
     egress: Mapped[str] = mapped_column(String(16), default=Egress.ALL.value)
+    # The command, the port and the health path of a host that runs a service. NULL
+    # for a host that a caller reaches over SSH.
+    service: Mapped[dict[str, Any] | None] = mapped_column(_JSONType, nullable=True, default=None)
+    # Where the port of the service is published, once its container started.
+    http_host: Mapped[str | None] = mapped_column(Text, nullable=True, default=None)
+    http_port: Mapped[int | None] = mapped_column(nullable=True, default=None)
     # Reachable SSH addresses. Both populated when Tailscale is enabled
     # (internal = MagicDNS name, external = provider-given address); only
     # external_ssh_host is populated when Tailscale is disabled. The

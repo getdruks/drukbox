@@ -36,11 +36,34 @@ ExpiresAt = Annotated[datetime | None, AfterValidator(_expires_at_must_be_future
 Label = Annotated[str, StringConstraints(max_length=255)]
 
 
+class ServiceCreate(BaseModel):
+    command: list[Annotated[str, StringConstraints(min_length=1)]] = Field(
+        min_length=1, description="The command that the container runs."
+    )
+    port: int = Field(
+        ge=1, le=65535, description="The TCP port that the command listens on in the container."
+    )
+    health_path: str = Field(
+        # A path only: httpx refuses a query, a fragment and a control character.
+        pattern=r"^/[\x21\x22\x24-\x3e\x40-\x7e]*$",
+        description="A GET to this path answers 200 when the service is ready.",
+    )
+
+
 class HostCreate(BaseModel):
     image: str | None = None
     template: uuid.UUID | None = Field(
         default=None,
         description="Template ID to fork from. A request names an image or a template, not both.",
+    )
+    # Before ``env``: the validator of ``env`` reads it.
+    service: ServiceCreate | None = Field(
+        default=None,
+        description=(
+            "The host runs this command and has no sshd. It names an `image`. Only the "
+            "docker provider offers it, and such a host cannot hold `secrets` or have "
+            "public egress. Read where the port is published at `/hosts/{id}/service`."
+        ),
     )
     env: dict[str, str] = Field(default_factory=dict)
     labels: dict[Label, Label] = Field(
@@ -123,7 +146,7 @@ class HostCreate(BaseModel):
 
     @field_validator("env")
     @classmethod
-    def reject_reserved_env_keys(cls, env: dict[str, str]) -> dict[str, str]:
+    def reject_reserved_env_keys(cls, env: dict[str, str], info: ValidationInfo) -> dict[str, str]:
         # Enforce valid env-var-name keys before the reserved-name match: a key
         # like "TAILSCALE_AUTHKEY=x" or "DRUKBOX_AUTHORIZED_KEY " would slip past
         # the exact-name check, then a provider's env-file/shell export parses it
@@ -135,15 +158,24 @@ class HostCreate(BaseModel):
         reserved_keys = sorted(RESERVED_HOST_ENV_KEYS.intersection(env))
         if reserved_keys:
             raise ValueError(f"reserved env keys are not allowed: {', '.join(reserved_keys)}")
-        # Every provider persists env through /etc/environment. persist raises
-        # for any entry pam_env would change or drop.
-        environment.get_persist(env)
+        # A provider persists the env of a sandbox through /etc/environment, and
+        # persist raises for any entry pam_env would change or drop. The env of a
+        # service is the environment of its container, which no file holds.
+        if not info.data.get("service"):
+            environment.get_persist(env)
         return env
 
     @model_validator(mode="after")
     def reject_image_with_template(self) -> Self:
         if self.image and self.template:
             raise ValueError("provide an image or a template, not both")
+        return self
+
+    @model_validator(mode="after")
+    def require_an_image_for_a_service(self) -> Self:
+        # The default image of a provider and a template run sshd and no service.
+        if self.service and not self.image:
+            raise ValueError("a host that runs a service names an image")
         return self
 
 
@@ -171,6 +203,15 @@ class HostOut(BaseModel):
     updated_at: datetime
     activated_at: datetime | None
     expires_at: datetime | None
+
+
+class ServiceOut(ServiceCreate):
+    """The service of a host and where its port is published. Its own shape, for the
+    reason of ``DeletedHostOut``: a field added to ``HostOut`` breaks each client that
+    builds its host record from the response."""
+
+    http_host: str | None
+    http_port: int | None
 
 
 class DeletedHostOut(BaseModel):

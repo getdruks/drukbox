@@ -76,19 +76,19 @@ async def test_run_container_translates_engine_errors() -> None:
         )
 
 
-async def test_published_ssh_port_reads_the_binding() -> None:
+async def test_published_port_reads_the_binding() -> None:
     fake = _fake_docker()
 
-    assert await _api(fake).published_ssh_port("sb-test") == 49160
+    assert await _api(fake).published_port("sb-test") == 49160
     fake.containers.container.assert_called_once_with("sb-test")
 
 
-async def test_published_ssh_port_raises_when_container_published_nothing() -> None:
+async def test_published_port_raises_when_container_published_nothing() -> None:
     fake = _fake_docker()
     fake.containers.container.return_value.port.return_value = None
 
     with pytest.raises(docker_exceptions.DockerTransportError, match="published no SSH port"):
-        await _api(fake).published_ssh_port("sb-test")
+        await _api(fake).published_port("sb-test")
 
 
 async def test_missing_container_maps_to_not_found() -> None:
@@ -96,7 +96,7 @@ async def test_missing_container_maps_to_not_found() -> None:
     fake.containers.container.return_value.port.side_effect = DockerError(404, "No such container")
 
     with pytest.raises(docker_exceptions.DockerVMNotFoundError):
-        await _api(fake).published_ssh_port("sb-test")
+        await _api(fake).published_port("sb-test")
 
 
 async def test_remove_container_forces_and_drops_volumes() -> None:
@@ -293,3 +293,48 @@ async def test_load_nftables_ruleset_raises_with_the_output_of_a_failed_nft() ->
         user="root",
         environment={"DRUKBOX_NFTABLES_RULESET": "table inet drukbox_egress {}"},
     )
+
+
+async def test_run_container_runs_the_command_and_publishes_only_its_port() -> None:
+    fake = _fake_docker()
+
+    await _api(fake).run_container(
+        name="sb-test",
+        image="app:1",
+        env={},
+        labels={},
+        ssh_host="127.0.0.1",
+        command=["app", "serve"],
+        port=8000,
+    )
+
+    config = fake.containers.run.await_args.args[0]
+    assert config["Cmd"] == ["app", "serve"]
+    assert config["ExposedPorts"] == {"8000/tcp": {}}
+    assert config["HostConfig"]["PortBindings"] == {
+        "8000/tcp": [{"HostIp": "127.0.0.1", "HostPort": ""}]
+    }
+
+
+async def test_published_port_asks_for_the_port_of_the_service() -> None:
+    fake = _fake_docker()
+
+    await _api(fake).published_port("sb-test", 8000)
+
+    fake.containers.container.return_value.port.assert_awaited_once_with(8000)
+
+
+@pytest.mark.parametrize(
+    ("state", "exit"),
+    [
+        ({"Running": True, "ExitCode": 0}, None),
+        ({"Running": False, "ExitCode": 3}, "exit code 3: no such file"),
+    ],
+)
+async def test_get_exit_gives_the_code_and_the_log_of_a_stopped_container(state, exit) -> None:
+    fake = _fake_docker()
+    container = fake.containers.container.return_value
+    container.show = AsyncMock(return_value={"State": state})
+    container.log = AsyncMock(return_value=["no such", " file\n"])
+
+    assert await _api(fake).get_exit("sb-test") == exit

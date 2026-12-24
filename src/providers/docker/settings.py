@@ -41,6 +41,11 @@ class DockerSettings(BaseSettings):
         description="ssh-keyscan retry budget for a freshly-started sandbox container.",
     )
 
+    service_ready_timeout_seconds: float = Field(
+        default=60.0,
+        description="How long the service of a new host may take to answer its health path.",
+    )
+
     @field_validator("ssh_host")
     @classmethod
     def reject_unspecified(cls, address: IPv4Address | IPv6Address) -> IPv4Address | IPv6Address:

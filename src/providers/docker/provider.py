@@ -40,11 +40,15 @@ table inet drukbox_egress {
 
 
 class DockerProvider(
-    VMProvider, capabilities.TemplateCapability, capabilities.PublicEgressCapability
+    VMProvider,
+    capabilities.TemplateCapability,
+    capabilities.PublicEgressCapability,
+    capabilities.ServiceCapability,
 ):
-    # Containers run a real sshd, published on DOCKER_SSH_HOST, so callers
-    # get scp, sftp, and agent forwarding natively. The SSH gateway is for
-    # providers without an sshd of their own.
+    # A sandbox container runs a real sshd, published on DOCKER_SSH_HOST, so
+    # callers get scp, sftp, and agent forwarding natively. The SSH gateway is
+    # for providers without an sshd of their own. A container that runs a
+    # service has no sshd: its one port is published on the same address.
     name: ClassVar[str] = "docker"
     diagnose_hint: ClassVar[str] = "check_docker_daemon_is_running"
 
@@ -75,6 +79,10 @@ class DockerProvider(
     @property
     def bootstrap_ssh_timeout_seconds(self) -> float:
         return self.settings.bootstrap_ssh_timeout_seconds
+
+    @property
+    def service_ready_timeout_seconds(self) -> float:
+        return self.settings.service_ready_timeout_seconds
 
     async def create_vm(
         self,
@@ -134,7 +142,7 @@ class DockerProvider(
                     address, _, port = self.settings.public_egress_allow.rpartition(":")
                     allowed = f"ip daddr {address} tcp dport {port} accept"
                 await self.api.load_nftables_ruleset(name, _PUBLIC_EGRESS_RULESET % allowed)
-            ssh_port = await self.api.published_ssh_port(name)
+            ssh_port = await self.api.published_port(name)
         except DockerProviderError as exc:
             # Best-effort cleanup of the half-started container: a failure here
             # must not mask the original error or leak a Docker-specific
@@ -152,6 +160,51 @@ class DockerProvider(
             ssh_username=self.settings.ssh_username,
             private_key=private_key,
         )
+
+    async def create_service(
+        self,
+        *,
+        name: str,
+        image: str,
+        env: dict[str, str],
+        command: list[str],
+        port: int,
+    ) -> VMCreateResult:
+        # The container gets the env as it is, and none of the variables of an SSH
+        # box: it runs no sshd, so it has no key and no user to seed.
+        try:
+            await self.api.run_container(
+                name=name,
+                image=image,
+                env=env,
+                labels={"managed-by": self._service_label, "drukbox-host-name": name},
+                ssh_host=str(self.settings.ssh_host),
+                registry_auth=get_settings().get_registry_auth(image),
+                command=command,
+                port=port,
+            )
+        except DockerProviderError as exc:
+            raise provider_exceptions.ProviderTransportError(str(exc)) from exc
+        try:
+            http_port = await self.api.published_port(name, port)
+        except DockerProviderError as exc:
+            # The cleanup must not mask the error of the port.
+            with contextlib.suppress(DockerProviderError):
+                await self.api.remove_container(name)
+            raise provider_exceptions.ProviderTransportError(str(exc)) from exc
+        return VMCreateResult(
+            provider_id=name,
+            name=name,
+            ssh_username="",
+            http_host=str(self.settings.ssh_host),
+            http_port=http_port,
+        )
+
+    async def get_service_exit(self, name: str) -> str | None:
+        try:
+            return await self.api.get_exit(name)
+        except DockerProviderError as exc:
+            raise provider_exceptions.ProviderTransportError(str(exc)) from exc
 
     async def delete_vm(self, name: str) -> None:
         try:

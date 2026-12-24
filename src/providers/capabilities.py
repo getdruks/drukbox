@@ -3,7 +3,7 @@ import base64
 import pathlib
 from collections.abc import Awaitable, Callable
 from enum import StrEnum
-from typing import ClassVar, TypeVar
+from typing import TYPE_CHECKING, ClassVar, TypeVar
 
 from cryptography import x509
 from cryptography.hazmat.primitives.serialization import Encoding
@@ -13,6 +13,9 @@ from host_secrets.catalog import Service
 from host_secrets.placeholder import Placeholder
 from providers import environment
 from providers.exceptions import CapabilityUnsupportedError, ProviderCommandError
+
+if TYPE_CHECKING:
+    from providers.base import VMCreateResult
 
 CapabilityT = TypeVar("CapabilityT")
 # Records the step a template build is in, such as "pushing image".
@@ -120,6 +123,31 @@ class Egress(StrEnum):
 class PublicEgressCapability:
     """Runs a host with public egress: the provider writes rules in the host's own
     network that refuse every private address, and the host cannot change them."""
+
+
+class ServiceCapability(abc.ABC):
+    """Runs a host that is one command with one HTTP port, and no sshd."""
+
+    @property
+    @abc.abstractmethod
+    def service_ready_timeout_seconds(self) -> float:
+        """How long the service of a new host may take to answer its health path."""
+
+    @abc.abstractmethod
+    async def create_service(
+        self,
+        *,
+        name: str,
+        image: str,
+        env: dict[str, str],
+        command: list[str],
+        port: int,
+    ) -> "VMCreateResult":
+        """Start the command, and return the address that its port is published on."""
+
+    @abc.abstractmethod
+    async def get_service_exit(self, name: str) -> str | None:
+        """The exit code and the end of the log of a service that stopped, else None."""
 
 
 class TemplateCapability(abc.ABC):

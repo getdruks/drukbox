@@ -158,6 +158,10 @@ boundary.
 Containers do not join a tailnet and have no `internal_ssh_host`. One
 drukbox can serve tailnet VMs and Docker containers together.
 
+Docker publishes the port of a [host that runs a service](api.md#a-host-that-runs-a-service)
+on a random port at `DOCKER_SSH_HOST` too. Such a host has no SSH key, so
+the service checks its own callers.
+
 This provider is for local development and demos, not production: it
 talks to the host's Docker daemon, and granting drukbox access to that
 socket is host-root-equivalent. Do not expose a docker-backed drukbox to
@@ -776,9 +780,10 @@ Docker provider:
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `DOCKER_DEFAULT_IMAGE` | `ghcr.io/getdruks/drukbox/sandbox:latest` | Sandbox image with sshd, git, and gh; auto-pulled. Build `images/local/Dockerfile` to customize. |
-| `DOCKER_SSH_HOST` | `127.0.0.1` | Daemon host address where Docker publishes sshd and callers dial it. |
+| `DOCKER_SSH_HOST` | `127.0.0.1` | Daemon host address where Docker publishes sshd, and the port of a service, and callers dial it. |
 | `DOCKER_SSH_USERNAME` | `root` | In-container user callers SSH as. The entrypoint seeds its `authorized_keys`; a derived image adds the user. |
 | `DOCKER_BOOTSTRAP_SSH_TIMEOUT_SECONDS` | `30.0` | ssh-keyscan retry budget for a fresh container. |
+| `DOCKER_SERVICE_READY_TIMEOUT_SECONDS` | `60.0` | How long the service of a new host may take to answer its health path. |
 | `DOCKER_PUBLIC_EGRESS_ALLOW` | empty | The one private address that a host with `egress: public` may reach, as `ip:port`. An IPv4 address, not a host name. See [Hosts with public egress](#hosts-with-public-egress). |
 
 Mount the local daemon socket
