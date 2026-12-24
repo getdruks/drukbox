@@ -3,10 +3,14 @@ import uuid
 from typing import Annotated
 
 from fastapi import APIRouter, Body, Depends, Header, HTTPException, Path, Response, status
-from pydantic import AwareDatetime
+from pydantic import AfterValidator, AwareDatetime, Field
 from sqlalchemy.exc import SQLAlchemyError
 
-from host_secrets.schemas import SECRET_NAME_PATTERN
+from host_secrets.schemas import (
+    SECRET_NAME_PATTERN,
+    SecretEntry,
+    reject_unknown_secret_services,
+)
 from hosts import schemas
 from hosts.auth import ServiceAccountDep, require_auth
 from hosts.deps import get_host_service
@@ -51,6 +55,7 @@ async def create_host(
             service_account=service_account,
             env=host_create.env,
             secrets={name: entry.to_storage() for name, entry in host_create.secrets.items()},
+            accepts_secrets=host_create.accepts_secrets,
             image=host_create.image,
             template=host_create.template,
             expires_at=host_create.expires_at,
@@ -148,6 +153,27 @@ async def refresh_secret(
 ) -> Response:
     await service.refresh_secret(host_id, secret, service_account=service_account)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.post("/{host_id}/secrets", status_code=status.HTTP_201_CREATED)
+async def add_secrets(
+    host_id: uuid.UUID,
+    secrets: Annotated[
+        dict[str, SecretEntry],
+        Field(min_length=1),
+        AfterValidator(reject_unknown_secret_services),
+        Body(embed=True),
+    ],
+    service: HostServiceDep,
+    service_account: ServiceAccountDep,
+) -> dict[str, str]:
+    """The placeholder of each new secret. Drukbox keeps only its fingerprint, so
+    this answer is the one time that the caller reads it."""
+    return await service.add_secrets(
+        host_id,
+        {name: entry.to_storage() for name, entry in secrets.items()},
+        service_account=service_account,
+    )
 
 
 @router.delete("/{host_id}", status_code=status.HTTP_204_NO_CONTENT)

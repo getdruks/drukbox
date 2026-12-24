@@ -37,13 +37,17 @@ def resolve_capability(provider, capability: type[CapabilityT]) -> CapabilityT:
 
 
 class SecretInjectionCapability(abc.ABC):
-    """How a secret reaches one provider's boxes. ``put_secret`` returns the
-    environment the box needs. ``push_secret`` hands a provider that needs the
+    """How a secret reaches one provider's boxes. ``get_environment`` returns
+    what a box needs before its first secret, and ``put_secret`` the environment
+    the box needs for one secret. ``push_secret`` hands a provider that needs the
     value a fresh one. ``delete_secrets`` gets the box alone, so teardown never
     reads the host row."""
 
     # sbx keeps the value in its own store. The proxy needs only the placeholder.
     needs_value: ClassVar[bool]
+
+    def get_environment(self) -> dict[str, str]:
+        return {}
 
     @abc.abstractmethod
     async def put_secret(
@@ -76,9 +80,11 @@ class ProxyInjection(SecretInjectionCapability):
         placeholder: Placeholder,
         value: str,
     ) -> dict[str, str]:
+        return {service.auth_variable: str(placeholder), **self.get_environment()}
+
+    def get_environment(self) -> dict[str, str]:
         settings = get_settings()
         return {
-            service.auth_variable: str(placeholder),
             "HTTPS_PROXY": settings.secrets_proxy_url,
             "https_proxy": settings.secrets_proxy_url,
             "NO_PROXY": NO_PROXY,

@@ -139,7 +139,8 @@ value files before the VM goes. The lease in `expires_at` schedules that
 deletion and does not revoke the credential. Revoke it at its source when a
 box must lose it at once.
 
-A box with secrets trusts the proxy's CA for the registered hosts. Whoever
+A box with secrets, or with `accepts_secrets`, trusts the proxy's CA for the
+registered hosts. Whoever
 holds the CA key can impersonate any host to that box. The key lives in the
 proxy's volume. Guard it like `SECRETS_KEY`. The API reads only the public
 certificate, from `SECRETS_PROXY_CA_FILE`. A

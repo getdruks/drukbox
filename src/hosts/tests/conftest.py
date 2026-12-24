@@ -1,4 +1,5 @@
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -65,6 +66,24 @@ def stub_provider(monkeypatch: pytest.MonkeyPatch) -> StubVMProvider:
     monkeypatch.setattr(registry_module, "_instances", dict(registry_module._instances))
     monkeypatch.setitem(registry_module._factories, "stub", lambda: stub)
     return stub
+
+
+@pytest.fixture
+def create_vm(monkeypatch: pytest.MonkeyPatch, stub_provider: StubVMProvider) -> AsyncMock:
+    create_vm = AsyncMock(
+        return_value=VMCreateResult(
+            name="sb-x",
+            ssh_port=22,
+            ssh_username="stub",
+            ssh_host="203.0.113.1",
+        )
+    )
+    monkeypatch.setattr(stub_provider, "create_vm", create_vm)
+    monkeypatch.setattr(
+        "hosts.service.HostService.scan_known_hosts",
+        AsyncMock(return_value=b"203.0.113.1 ssh-ed25519 AAAA\n"),
+    )
+    return create_vm
 
 
 async def create_host_record(*, name: str, status: str, **columns: Any) -> Host:
