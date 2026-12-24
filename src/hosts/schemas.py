@@ -14,8 +14,7 @@ from pydantic import (
     model_validator,
 )
 
-from host_secrets import catalog
-from host_secrets.schemas import SECRET_NAME_PATTERN, SecretEntry
+from host_secrets.schemas import SecretEntry, reject_unknown_secret_services
 from providers import environment
 from providers.capabilities import Egress
 
@@ -75,11 +74,21 @@ class HostCreate(BaseModel):
             "reads none, and returns them only with the deleted host."
         ),
     )
-    secrets: dict[str, SecretEntry] = Field(
-        default_factory=dict,
+    secrets: Annotated[dict[str, SecretEntry], AfterValidator(reject_unknown_secret_services)] = (
+        Field(
+            default_factory=dict,
+            description=(
+                "Secrets the sandbox reaches through the secrets exchange, keyed by "
+                "service handle. The sandbox receives a placeholder per entry, never the value."
+            ),
+        )
+    )
+    accepts_secrets: bool = Field(
+        default=False,
         description=(
-            "Secrets the sandbox reaches through the secrets exchange, keyed by "
-            "service handle. The sandbox receives a placeholder per entry, never the value."
+            "The host starts with the variables of the secrets proxy, with or without "
+            "`secrets`, so `POST /hosts/{id}/secrets` can give it a secret later. Not "
+            "for a host with public egress, and not on a provider that holds the value."
         ),
     )
     expires_at: ExpiresAt = None
@@ -123,27 +132,6 @@ class HostCreate(BaseModel):
         if value is not None and not value.strip():  # ast-grep-ignore: rule-2
             raise ValueError(f"{info.field_name} must not be blank")
         return value
-
-    @field_validator("secrets")
-    @classmethod
-    def reject_unknown_secret_services(
-        cls, secrets: dict[str, SecretEntry]
-    ) -> dict[str, SecretEntry]:
-        variables: dict[str, str] = {}
-        for name, registration in secrets.items():
-            if not re.fullmatch(SECRET_NAME_PATTERN, name):
-                raise ValueError(f"invalid secret service name {name!r}")
-            if not registration.host and name not in catalog.CATALOG:
-                raise ValueError(f"unknown secret service {name!r}")
-            # Two entries that resolve to one service would overwrite each other's variable.
-            variable = catalog.service(name, registration.to_storage()).auth_variable
-            if variable in variables:
-                raise ValueError(
-                    f"secret services {variables[variable]!r} and {name!r} share the "
-                    f"variable {variable}"
-                )
-            variables[variable] = name
-        return secrets
 
     @field_validator("env")
     @classmethod

@@ -526,7 +526,8 @@ Remote callers refresh a secret with
 `POST /hosts/{host_id}/secrets/{service}/refresh` on the API, with the token
 of the host's service account or an admin key. They never connect to the
 exchange. The API reads the public CA certificate from the
-shared volume and gives it to each sandbox with secrets.
+shared volume and gives it to each sandbox with secrets or with
+`accepts_secrets`.
 
 A sandbox with secrets gets the certificate in `SECRETS_PROXY_CA`, base64,
 and installs it at boot with `update-ca-certificates`. `SSL_CERT_FILE`,
@@ -587,7 +588,8 @@ exchange process must reach the issuer URL, over plain HTTP inside the
 deployment or HTTPS outside it. On docker-sbx the API process
 fetches it once at provisioning, since sbx holds the value. The exchange
 process pushes a fresh one before it expires, and logs each push. A pool host
-takes no secrets: a request with secrets always provisions a new sandbox.
+takes no secrets: a request with secrets or with `accepts_secrets` always
+provisions a new sandbox.
 
 ## Verify
 
@@ -651,7 +653,7 @@ Secrets exchange:
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `SECRETS_PROXY_URL` | — | Proxy a sandbox sends its HTTPS through. Required to create a host with secrets on every provider but docker-sbx. |
+| `SECRETS_PROXY_URL` | — | Proxy a sandbox sends its HTTPS through. Required to create a host with secrets on every provider but docker-sbx, and a host with `accepts_secrets`. |
 | `SECRETS_PROXY_CA_FILE` | — | Path of the proxy's public CA certificate, from the proxy's volume. Required with `SECRETS_PROXY_URL`. |
 | `SECRETS_EXCHANGE_BIND_HOST` | `127.0.0.1` | Loopback listener for the exchange. The API reads it to reach the exchange. |
 | `SECRETS_EXCHANGE_PORT` | `8781` | Port the exchange process listens on. The API reads it to reach the exchange. |

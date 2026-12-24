@@ -17,3 +17,13 @@ class SecretRefreshError(AppException):
     status_code = 503
     error_code = "SECRET_REFRESH"
     headers: ClassVar[dict[str, str]] = {"Retry-After": "5"}
+
+
+class SecretsNotAcceptedError(AppException):
+    status_code = 409
+    error_code = "SECRETS_NOT_ACCEPTED"
+
+
+class SecretExistsError(AppException):
+    status_code = 409
+    error_code = "SECRET_EXISTS"

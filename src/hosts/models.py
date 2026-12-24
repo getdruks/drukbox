@@ -12,6 +12,7 @@ from sqlalchemy import (
     Text,
     TypeDecorator,
     Uuid,
+    false,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.hybrid import hybrid_property
@@ -87,6 +88,9 @@ class Host(Base):
     # What the caller says about the host. Drukbox stores the labels and reads none.
     labels: Mapped[dict[str, str]] = mapped_column(_JSONType, default=dict)
     secrets: Mapped[SecretsMapping] = EncryptedJsonField()
+    # The host started with the variables of the secrets proxy, so it can get a
+    # secret after its start.
+    accepts_secrets: Mapped[bool] = mapped_column(default=False, server_default=false())
     name: Mapped[str] = mapped_column(String(100), unique=True, index=True)
     service_account: Mapped[str | None] = mapped_column(String(64))
     status: Mapped[str] = mapped_column(String(32), default=HostStatus.PROVISIONING.value)

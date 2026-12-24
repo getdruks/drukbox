@@ -1,4 +1,5 @@
 from collections.abc import Iterator
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -68,3 +69,22 @@ def stub_provider() -> Iterator[StubVMProvider]:
         registry_module._factories.update(factories)
         registry_module._instances.clear()
         registry_module._instances.update(instances)
+
+
+@pytest.fixture
+def create_vm(monkeypatch: pytest.MonkeyPatch, stub_provider: StubVMProvider) -> AsyncMock:
+    create_vm = AsyncMock(
+        return_value=VMCreateResult(
+            provider_id="sb-x",
+            name="sb-x",
+            ssh_port=22,
+            ssh_username="stub",
+            ssh_host="203.0.113.1",
+        )
+    )
+    monkeypatch.setattr(stub_provider, "create_vm", create_vm)
+    monkeypatch.setattr(
+        "hosts.service.HostService.scan_known_hosts",
+        AsyncMock(return_value=b"203.0.113.1 ssh-ed25519 AAAA\n"),
+    )
+    return create_vm

@@ -23,6 +23,7 @@ const EXPECTED_OPENAPI_OPERATIONS = [
   "POST /http-proxies/{name}/hosts/{host_id}",
   "POST /hosts",
   "POST /hosts/{host_id}/renew",
+  "POST /hosts/{host_id}/secrets",
   "POST /hosts/{host_id}/secrets/{service}/refresh",
   "POST /templates",
   "POST /service-accounts",
