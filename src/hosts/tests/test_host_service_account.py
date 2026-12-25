@@ -161,21 +161,50 @@ async def test_another_service_accounts_host_answers_as_a_missing_one(
     assert admin.status_code == expected
 
 
-async def test_a_service_account_at_its_host_limit_waits(
-    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+async def test_a_service_account_at_its_provider_limit_waits_until_the_limit_rises(
+    client: AsyncClient,
 ) -> None:
-    monkeypatch.setattr(get_settings(), "host_limit_per_service_account", 1)
-    account_a = await issue(client, "account-a")
+    created = await client.post(
+        "/service-accounts", json={"name": "account-a", "host_limits": {"docker": 1}}, headers=ADMIN
+    )
+    assert created.json()["host_limits"] == {"docker": 1}
+    account_a = {"Authorization": f"Bearer {created.json()['token']}"}
     account_b = await issue(client, "account-b")
-    assert (await client.post("/hosts", headers=account_a)).status_code == 201
+    docker = {"provider": "docker"}
+    # A host on another provider takes no slot of the limit for docker.
+    exe = await client.post("/hosts", json={"provider": "exe"}, headers=account_a)
+    assert exe.status_code == 201
+    assert (await client.post("/hosts", json=docker, headers=account_a)).status_code == 201
 
-    refused = await client.post("/hosts", headers=account_a)
+    refused = await client.post("/hosts", json=docker, headers=account_a)
 
     assert refused.status_code == 503
     assert refused.json()["error_code"] == "CAPACITY"
     assert refused.headers["Retry-After"] == "30"
-    assert (await client.post("/hosts", headers=account_b)).status_code == 201
-    assert (await client.post("/hosts", headers=ADMIN)).status_code == 201
+    assert (await client.post("/hosts", json=docker, headers=account_b)).status_code == 201
+    assert (await client.post("/hosts", json=docker, headers=ADMIN)).status_code == 201
+    raised = await client.patch(
+        "/service-accounts/account-a", json={"host_limits": {"docker": 2}}, headers=ADMIN
+    )
+    assert raised.json() == {"name": "account-a", "host_limits": {"docker": 2}}
+    assert (await client.post("/hosts", json=docker, headers=account_a)).status_code == 201
+
+
+async def test_a_zero_provider_limit_creates_no_host_on_that_provider(
+    client: AsyncClient,
+) -> None:
+    created = await client.post(
+        "/service-accounts", json={"name": "account-a", "host_limits": {"docker": 0}}, headers=ADMIN
+    )
+    account = {"Authorization": f"Bearer {created.json()['token']}"}
+
+    refused = await client.post("/hosts", json={"provider": "docker"}, headers=account)
+
+    assert refused.status_code == 503
+    assert refused.json()["error_code"] == "CAPACITY"
+    assert (await client.get("/hosts", headers=ADMIN)).json() == []
+    unnamed = await client.post("/hosts", json={"provider": "exe"}, headers=account)
+    assert unnamed.status_code == 201
 
 
 async def test_each_service_account_has_its_own_idempotency_keys(client: AsyncClient) -> None:

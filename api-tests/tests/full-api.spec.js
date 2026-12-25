@@ -18,6 +18,7 @@ const EXPECTED_OPENAPI_OPERATIONS = [
   "GET /hosts/{host_id}",
   "GET /templates",
   "GET /templates/{template_id}",
+  "PATCH /service-accounts/{name}",
   "POST /http-proxies",
   "POST /http-proxies/{name}/hosts/{host_id}",
   "POST /hosts",

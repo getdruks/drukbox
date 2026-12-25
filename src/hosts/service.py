@@ -119,21 +119,29 @@ class HostService:
         ):
             return existing
 
-        limit = self.settings.host_limit_per_service_account
-        if limit and service_account != ServiceAccount.ADMIN:
-            # The warm claim or the insert below commits the transaction that holds the lock.
-            live = await self._count_live_hosts(
-                f"service_account:{service_account}", Host.service_account == service_account
-            )
-            if live >= limit:
-                raise exceptions.HostCapacityError(
-                    f"service account {service_account!r} is at its host limit"
+        requested_provider = provider or self.settings.default_host_provider
+        if service_account != ServiceAccount.ADMIN:
+            # Read on every create, so a changed limit holds from the next one.
+            account = await self.session.get_one(ServiceAccount, service_account)
+            if requested_provider in account.host_limits:
+                # The warm claim or the insert below commits the transaction that holds
+                # the lock.
+                live = await self._count_live_hosts(
+                    f"service_account:{service_account}:provider:{requested_provider}",
+                    and_(
+                        Host.service_account == service_account,
+                        Host.provider == requested_provider,
+                    ),
                 )
+                if live >= account.host_limits[requested_provider]:
+                    raise exceptions.HostCapacityError(
+                        f"service account {service_account!r} is at its host limit "
+                        f"for provider {requested_provider!r}"
+                    )
 
         host: Host | None = None
         # Pool members are warmed at the provider's defaults, so only an
         # uncustomized request can claim one.
-        requested_provider = provider or self.settings.default_host_provider
         customized = (
             env
             or secrets
@@ -233,9 +241,11 @@ class HostService:
                 .returning(Host)
             )
             host = result.scalar_one_or_none()
-            await self.session.commit()
             if host:
+                await self.session.commit()
                 logger.info("pool: claimed host_id=%s name=%s", host.id, host.name)
+            # A lost claim commits nothing, so the locks of the account's limits hold
+            # until the insert of the new host.
             return host
 
     async def _count_live_hosts(self, key: str, condition: ColumnElement[bool]) -> int:

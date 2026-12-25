@@ -14,20 +14,37 @@ service accounts. A missing token returns `401`, a rejected one `403`.
 ## Service accounts
 
 `POST /service-accounts` with `{"name": "ci"}` returns
-`{"name": "ci", "token": "drkb_..."}` once. Drukbox stores only the name
-and the SHA-256 fingerprint of the token. Names are 1–64 lowercase
-letters, digits, or hyphens. A duplicate name returns `409`.
-`POST /service-accounts/ci/rotate-token` returns a new token in the same
-shape, with `200`. The old token stops working with that call, and the
-account keeps its hosts. `DELETE /service-accounts/ci` revokes the token on
-the next request and hands the account's hosts to `admin`. A new account
-named `ci` starts with no hosts. Both return `404` for an unknown name. The
-`admin` account exists from the migration, has no token, and cannot be
-removed. Admin keys act as it.
+`{"name": "ci", "token": "drkb_...", "host_limits": {}}` once. Drukbox
+stores only the name, the host limits, and the SHA-256 fingerprint of the
+token. Names are 1–64 lowercase letters, digits, or hyphens. A duplicate
+name returns `409`.
+`POST /service-accounts/ci/rotate-token` returns `200` and a new token as
+`{"name": "ci", "token": "drkb_..."}`. The old token stops working with that
+call, and the account keeps its hosts. `DELETE /service-accounts/ci`
+revokes the token on the next request and hands the account's hosts to
+`admin`. A new account named `ci` starts with no hosts.
+
+An account can have its own host limits, in the shape of `HOST_LIMITS`:
+`{"name": "ci", "host_limits": {"exe": 3, "docker": 3}}` on create. Each
+value is the most live hosts the account may hold on that provider, and `0`
+allows none. A provider the limits do not name has no limit for the
+account. Drukbox does not check the provider names. A negative value
+returns `422`. `PATCH /service-accounts/ci` with
+`{"host_limits": {"docker": 5}}` replaces the whole value and returns
+`{"name": "ci", "host_limits": {"docker": 5}}` with `200`.
+`{"host_limits": {}}` removes the limits. The next create applies the
+change. A lower limit stops only new hosts: the account keeps the hosts it
+has, and can renew them.
+
+`rotate-token`, `PATCH`, and `DELETE` return `404` for an unknown name. The
+`admin` account exists from the migration, has no token and no host limits,
+and cannot be removed: those routes return `409` for it. Admin keys act as
+it.
 
 ## Endpoints
 
-- `POST /service-accounts` · `POST /service-accounts/{name}/rotate-token` ·
+- `POST /service-accounts` · `PATCH /service-accounts/{name}` ·
+  `POST /service-accounts/{name}/rotate-token` ·
   `DELETE /service-accounts/{name}` — admin keys only
 
 - `POST /hosts` · `GET /hosts` · `GET /hosts/{id}` ·
@@ -81,10 +98,15 @@ response carries `egress`, so a caller can confirm what it got. See
 
 `POST /hosts` returns `503` with `CAPACITY` and `Retry-After` when the
 provider has `HOST_LIMITS` live hosts, or when the caller's service account
-has `HOST_LIMIT_PER_SERVICE_ACCOUNT` live hosts. A live host is not in
+has as many live hosts on the provider as its host limits allow. The limits
+of the account hold for the claim of a warm host too. A live host is not in
 `error` and has not expired. `HOST_LIMITS` also leaves out an active host
-whose VM the provider stopped while idle. The admin key has no service
-account limit.
+whose VM the provider stopped while idle. The limits of the account count
+that host, because the next connection starts its VM again without the
+check of `HOST_LIMITS`. So they also bound how many stopped VMs one caller
+can start at once. A host limit of `0` gets the same `503`, so a caller
+that waits on `Retry-After` waits until an admin changes the limit. The
+admin key has no service account limit.
 
 `POST /hosts` returns `422` with `ISSUER_REFUSED` when the issuer refuses a
 secret until a person acts. The detail is the issuer's reason, for example

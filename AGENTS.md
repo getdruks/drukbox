@@ -193,9 +193,9 @@ Do not fall back to deleting Tailscale machines by hostname.
 - A service account token reaches only the hosts whose `service_account` is
   its own. For another account's host, every route that takes a host id
   answers `404`, as for a missing host. An admin key reaches every host.
-- Only an admin key can create or remove a service account, or rotate its
-  token (`POST /service-accounts`, `DELETE /service-accounts/{name}`,
-  `POST /service-accounts/{name}/rotate-token`).
+- Only an admin key can create, change, or remove a service account, or
+  rotate its token (`POST /service-accounts`, `PATCH /service-accounts/{name}`,
+  `DELETE /service-accounts/{name}`, `POST /service-accounts/{name}/rotate-token`).
 - Removing a service account hands its hosts to `admin`.
 - Each service account has its own `Idempotency-Key` values.
 - Caller-supplied host `env` must not include keys from

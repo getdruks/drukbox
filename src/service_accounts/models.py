@@ -2,7 +2,8 @@ import hashlib
 import secrets
 from typing import ClassVar
 
-from sqlalchemy import String, select
+from sqlalchemy import JSON, String, select
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -19,6 +20,9 @@ class ServiceAccount(Base):
 
     name: Mapped[str] = mapped_column(String(64), primary_key=True)
     fingerprint: Mapped[str | None] = mapped_column(String(64), unique=True)
+    host_limits: Mapped[dict[str, int]] = mapped_column(
+        JSON().with_variant(JSONB(), "postgresql"), default=dict
+    )
 
     def issue_token(self) -> str:
         token = f"drkb_{secrets.token_urlsafe(32)}"

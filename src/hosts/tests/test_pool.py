@@ -307,8 +307,15 @@ async def test_create_host_fails_when_the_provider_cannot_list_its_sleeping_vms(
 async def test_a_stopped_vm_still_counts_against_its_service_account(monkeypatch, stub_provider):
     # HOST_LIMITS does not gate a wake, so this limit bounds what one caller can wake at once.
     monkeypatch.setenv("HOST_LIMITS", '{"stub": 1}')
-    monkeypatch.setenv("HOST_LIMIT_PER_SERVICE_ACCOUNT", "1")
     settings = Settings()  # pyright: ignore[reportCallIssue]
+    async with async_session_factory() as session:
+        session.add_all(
+            [
+                ServiceAccount(name="account-a", host_limits={"stub": 1}),
+                ServiceAccount(name="account-b"),
+            ]
+        )
+        await session.commit()
     await _seed_pool_host(
         name="lb-stopped", provider="stub", pool_member=False, service_account="account-a"
     )
@@ -324,6 +331,59 @@ async def test_a_stopped_vm_still_counts_against_its_service_account(monkeypatch
         await service.get_or_create_host(
             service_account="account-b", env={}, image=None, provider="stub"
         )
+
+
+async def test_an_expired_or_failed_host_leaves_its_accounts_provider_slot(
+    monkeypatch, stub_provider
+):
+    async with async_session_factory() as session:
+        session.add(ServiceAccount(name="account-a", host_limits={"stub": 1}))
+        await session.commit()
+    await _seed_pool_host(
+        name="lb-failed",
+        provider="stub",
+        status=HostStatus.ERROR.value,
+        pool_member=False,
+        service_account="account-a",
+    )
+    await _seed_pool_host(
+        name="lb-expired",
+        provider="stub",
+        expires_at=utc_now() - timedelta(minutes=1),
+        pool_member=False,
+        service_account="account-a",
+    )
+    mocked_provision = AsyncMock()
+    monkeypatch.setattr("hosts.service.HostService.provision", mocked_provision)
+
+    async with async_session_factory() as session:
+        await HostService(session).get_or_create_host(
+            service_account="account-a", env={}, image=None, provider="stub"
+        )
+
+    mocked_provision.assert_awaited_once()
+
+
+async def test_an_account_at_its_provider_limit_claims_no_warm_host(pooled_settings, monkeypatch):
+    async with async_session_factory() as session:
+        session.add(ServiceAccount(name="account-a", host_limits={"exe": 1}))
+        await session.commit()
+    await _seed_pool_host(name="lb-owned", pool_member=False, service_account="account-a")
+    pool_host = await _seed_pool_host(name="lb-pool-1")
+    mocked_provision = AsyncMock()
+    monkeypatch.setattr("hosts.service.HostService.provision", mocked_provision)
+
+    async with async_session_factory() as session:
+        with pytest.raises(HostCapacityError, match="for provider 'exe'"):
+            await HostService(session, settings=pooled_settings).get_or_create_host(
+                service_account="account-a", env={}, image=None
+            )
+
+    async with async_session_factory() as session:
+        unclaimed = await session.get_one(Host, pool_host.id)
+    assert not unclaimed.claimed_at
+    assert not unclaimed.service_account
+    mocked_provision.assert_not_awaited()
 
 
 async def test_create_host_skips_pool_when_given_a_cpu_and_memory_size(
