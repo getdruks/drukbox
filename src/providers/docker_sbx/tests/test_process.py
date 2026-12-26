@@ -1,6 +1,7 @@
 import asyncio
 import os
 import shlex
+import sys
 
 import pytest
 
@@ -90,6 +91,31 @@ async def test_terminal_request_allocates_a_real_pty_at_the_requested_size(monke
     assert b"ISTTY" in output
     assert b"42 101" in output
     assert status == 3
+
+
+async def test_a_resize_reaches_the_running_process(monkeypatch):
+    # Not bash: it makes the PTY its controlling terminal, which the sbx CLI does not.
+    program = (
+        "import os, signal, time\n"
+        "signal.signal(signal.SIGWINCH, lambda *_: print(os.get_terminal_size(0), flush=True))\n"
+        "print('ready', flush=True)\n"
+        "time.sleep(30)\n"
+    )
+
+    async def fake_exec(*argv, **kwargs):
+        return await _REAL_EXEC(sys.executable, "-c", program, **kwargs)
+
+    monkeypatch.setattr("providers.docker_sbx.process.asyncio.create_subprocess_exec", fake_exec)
+    session = await SbxExecProcess.open(
+        "sb-test", command=None, terminal=TerminalSize(columns=80, rows=24)
+    )
+    try:
+        assert b"ready" in await asyncio.wait_for(session.receive(4096), timeout=5)
+        session.resize(TerminalSize(columns=101, rows=42))
+
+        assert b"columns=101, lines=42" in await asyncio.wait_for(session.receive(4096), timeout=5)
+    finally:
+        await session.aclose()
 
 
 async def test_aclose_releases_the_terminal_descriptor(monkeypatch):

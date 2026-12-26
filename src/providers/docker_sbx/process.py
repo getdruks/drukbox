@@ -4,6 +4,7 @@ import fcntl
 import os
 import pty
 import shlex
+import signal
 import struct
 import termios
 
@@ -151,6 +152,10 @@ class SbxExecProcess(SandboxProcess):
     def resize(self, size: TerminalSize) -> None:
         if self._pty_master:
             _set_terminal_size(self._pty_master, size)
+            # The PTY is not the controlling terminal of the CLI, so the kernel
+            # tells the CLI nothing.
+            with contextlib.suppress(ProcessLookupError):
+                self._process.send_signal(signal.SIGWINCH)
 
     async def wait(self) -> int:
         return await self._process.wait()
