@@ -11,6 +11,7 @@ import respx
 from httpx import ASGITransport, AsyncClient
 
 from core.database import async_session_factory
+from core.settings import get_settings
 from host_secrets.placeholder import Placeholder
 from hosts.models import Host, HostStatus
 from hosts.service import utc_now
@@ -204,6 +205,24 @@ async def test_the_upstreams_are_the_hosts_with_a_registered_secret(edge) -> Non
         "mcp-proxy.anthropic.com",
         "uploads.github.com",
     ]
+
+
+async def test_a_host_whose_secrets_do_not_decrypt_hides_no_other_upstream(
+    edge, monkeypatch, caplog
+) -> None:
+    unreadable = uuid.uuid4()
+    await _create_host(unreadable, {"github": {"value": "ghs_real"}})
+    monkeypatch.setenv("SECRETS_KEY", "MTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTE=")
+    get_settings.cache_clear()
+    try:
+        await _create_host(uuid.uuid4(), {"openai": {"value": "sk-real"}})
+        response = await edge.get("/upstreams")
+    finally:
+        get_settings.cache_clear()
+
+    assert response.status_code == 200
+    assert response.json() == ["api.openai.com"]
+    assert f"sb-{unreadable.hex[:12]}" in caplog.text
 
 
 def test_the_proxy_addon_reads_the_headers_the_exchange_answers_with() -> None:
