@@ -181,7 +181,8 @@ connections that come in, such as the caller's SSH.
 The container runs without `NET_RAW` and without `NET_ADMIN`. So root in the
 container cannot list the table, change it, or send a packet past it. The table
 ends with the container. When the exec fails, drukbox removes the container and
-the host goes to `error`. The image of a `public` host needs `nft`.
+the host goes to `error`. The image of a `public` host needs `nft`, which the
+default image has.
 
 `DOCKER_PUBLIC_EGRESS_ALLOW` names one private address that a `public` host may
 reach, as `ip:port`, for example `172.17.0.1:8080`. A `public` host cannot
@@ -785,7 +786,7 @@ Docker provider:
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `DOCKER_DEFAULT_IMAGE` | `ghcr.io/getdruks/drukbox/sandbox:latest` | Sandbox image with sshd, git, and gh; auto-pulled. Build `images/local/Dockerfile` to customize. |
+| `DOCKER_DEFAULT_IMAGE` | `ghcr.io/getdruks/drukbox/sandbox:latest` | Sandbox image with sshd, git, gh, and nft; auto-pulled. Build `images/local/Dockerfile` to customize. |
 | `DOCKER_SSH_HOST` | `127.0.0.1` | Daemon host address where Docker publishes sshd and callers dial it. |
 | `DOCKER_SSH_USERNAME` | `root` | In-container user callers SSH as. The entrypoint seeds its `authorized_keys`; a derived image adds the user. |
 | `DOCKER_BOOTSTRAP_SSH_TIMEOUT_SECONDS` | `30.0` | ssh-keyscan retry budget for a fresh container. |

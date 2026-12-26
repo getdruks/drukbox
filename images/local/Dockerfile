@@ -1,4 +1,4 @@
-# Sandbox image for the local `docker` provider: Ubuntu, sshd, git, and gh.
+# Sandbox image for the local `docker` provider: Ubuntu, sshd, git, gh, and nft.
 # Build once, then point the provider at it:
 #
 #   docker build -t drukbox/sandbox:latest images/local/
@@ -10,7 +10,7 @@ FROM ubuntu:24.04
 
 # gh comes from GitHub's own apt repository, as its install guide says.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends openssh-server ca-certificates curl git \
+    && apt-get install -y --no-install-recommends openssh-server ca-certificates curl git nftables \
     && mkdir -p -m 755 /etc/apt/keyrings \
     && curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg \
         -o /etc/apt/keyrings/githubcli-archive-keyring.gpg \
