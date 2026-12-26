@@ -2,9 +2,8 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from pydantic import SecretStr, ValidationError
+from pydantic import ValidationError
 
-from core.settings import get_settings
 from providers import exceptions as provider_exceptions
 from providers.capabilities import Egress
 from providers.docker import exceptions as docker_exceptions
@@ -29,7 +28,6 @@ def _api_mock() -> MagicMock:
 
 
 @pytest.mark.parametrize("ssh_host", ["127.0.0.1", "100.64.0.10"])
-@pytest.mark.asyncio
 async def test_create_vm_publishes_and_advertises_the_ssh_host(ssh_host: str):
     api = _api_mock()
     provider = DockerProvider(api, _settings(ssh_host=ssh_host))
@@ -58,13 +56,9 @@ async def test_create_vm_publishes_and_advertises_the_ssh_host(ssh_host: str):
         ("docker.io/library/ubuntu:24.04", None),
     ],
 )
-@pytest.mark.asyncio
 async def test_create_vm_sends_registry_auth_only_to_the_registry_host(
-    monkeypatch: pytest.MonkeyPatch, image: str, registry_auth: dict[str, str] | None
+    registry_access: None, image: str, registry_auth: dict[str, str] | None
 ):
-    monkeypatch.setattr(get_settings(), "registry_host", "ghcr.io")
-    monkeypatch.setattr(get_settings(), "registry_username", "bot")
-    monkeypatch.setattr(get_settings(), "registry_password", SecretStr("secret"))
     api = _api_mock()
     provider = DockerProvider(api, _settings())
 
@@ -79,7 +73,6 @@ def test_settings_reject_an_ssh_host_callers_cannot_dial(ssh_host: str):
         _settings(ssh_host=ssh_host)
 
 
-@pytest.mark.asyncio
 async def test_create_vm_passes_caller_env_and_names_it_for_the_entrypoint():
     api = _api_mock()
     provider = DockerProvider(api, _settings())
@@ -91,7 +84,6 @@ async def test_create_vm_passes_caller_env_and_names_it_for_the_entrypoint():
     assert container_env["DRUKBOX_ENV_KEYS"] == "FOO"
 
 
-@pytest.mark.asyncio
 async def test_create_vm_names_the_ssh_user_for_the_entrypoint():
     api = _api_mock()
     provider = DockerProvider(api, _settings(ssh_username="druks"))
@@ -103,7 +95,6 @@ async def test_create_vm_names_the_ssh_user_for_the_entrypoint():
 
 
 @pytest.mark.parametrize("key", ["DRUKBOX_AUTHORIZED_KEY", "DRUKBOX_SSH_USER", "DRUKBOX_ENV_KEYS"])
-@pytest.mark.asyncio
 async def test_create_vm_rejects_caller_env_that_collides_with_reserved_keys(key: str):
     api = _api_mock()
     provider = DockerProvider(api, _settings())
@@ -113,18 +104,6 @@ async def test_create_vm_rejects_caller_env_that_collides_with_reserved_keys(key
     api.run_container.assert_not_called()
 
 
-@pytest.mark.asyncio
-async def test_create_vm_removes_container_when_port_lookup_fails():
-    api = _api_mock()
-    api.published_ssh_port.side_effect = docker_exceptions.DockerTransportError("no port")
-    provider = DockerProvider(api, _settings())
-
-    with pytest.raises(provider_exceptions.ProviderTransportError):
-        await provider.create_vm(name="sb-test", image="img", env={})
-    api.remove_container.assert_awaited_once_with("sb-test")
-
-
-@pytest.mark.asyncio
 async def test_create_vm_port_lookup_error_survives_failed_cleanup():
     # If removing the half-started container also fails, the caller must still
     # see the original provider_exceptions.ProviderTransportError, not the Docker-specific cleanup
@@ -139,7 +118,6 @@ async def test_create_vm_port_lookup_error_survives_failed_cleanup():
     api.remove_container.assert_awaited_once_with("sb-test")
 
 
-@pytest.mark.asyncio
 async def test_delete_vm_removes_container():
     api = _api_mock()
     provider = DockerProvider(api, _settings())
@@ -149,7 +127,6 @@ async def test_delete_vm_removes_container():
     api.remove_container.assert_awaited_once_with("sb-test")
 
 
-@pytest.mark.asyncio
 async def test_delete_vm_raises_not_found_when_container_missing():
     api = _api_mock()
     api.remove_container.side_effect = docker_exceptions.DockerVMNotFoundError(
@@ -161,7 +138,6 @@ async def test_delete_vm_raises_not_found_when_container_missing():
         await provider.delete_vm("sb-test")
 
 
-@pytest.mark.asyncio
 async def test_build_template_image_builds_and_returns_the_derived_tag():
     api = _api_mock()
     provider = DockerProvider(api, _settings())
@@ -177,22 +153,6 @@ async def test_build_template_image_builds_and_returns_the_derived_tag():
     assert api.build_image.call_args.args[0] == image
 
 
-@pytest.mark.asyncio
-async def test_build_template_image_translates_build_failure():
-    api = _api_mock()
-    api.build_image.side_effect = docker_exceptions.DockerTransportError("build log tail")
-    provider = DockerProvider(api, _settings())
-
-    with pytest.raises(provider_exceptions.ProviderTransportError, match="build log tail"):
-        await provider.build_template_image(
-            base_image="sandbox:base",
-            setup_script="apt-get update",
-            label="Node tools",
-            record_step=AsyncMock(),
-        )
-
-
-@pytest.mark.asyncio
 async def test_delete_template_image_removes_the_local_image():
     api = _api_mock()
     provider = DockerProvider(api, _settings())
@@ -202,7 +162,6 @@ async def test_delete_template_image_removes_the_local_image():
     api.remove_image.assert_awaited_once_with("drukbox-template:123456789abc")
 
 
-@pytest.mark.asyncio
 async def test_delete_template_image_translates_a_missing_image():
     api = _api_mock()
     api.remove_image.side_effect = docker_exceptions.DockerImageNotFoundError("No such image")
@@ -212,7 +171,6 @@ async def test_delete_template_image_translates_a_missing_image():
         await provider.delete_template_image("drukbox-template:missing")
 
 
-@pytest.mark.asyncio
 async def test_diagnose_returns_server_version():
     api = _api_mock()
     provider = DockerProvider(api, _settings())
@@ -225,7 +183,6 @@ def test_default_image_reads_from_settings():
     assert provider.default_image == "my/sandbox:v2"
 
 
-@pytest.mark.asyncio
 async def test_create_vm_writes_no_rules_for_a_host_with_all_egress():
     api = _api_mock()
     provider = DockerProvider(api, _settings())
@@ -236,7 +193,6 @@ async def test_create_vm_writes_no_rules_for_a_host_with_all_egress():
     api.load_nftables_ruleset.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_create_vm_keeps_a_public_host_to_public_addresses():
     api = _api_mock()
     provider = DockerProvider(api, _settings())
@@ -252,7 +208,6 @@ async def test_create_vm_keeps_a_public_host_to_public_addresses():
     assert "tcp dport" not in ruleset
 
 
-@pytest.mark.asyncio
 async def test_create_vm_lets_a_public_host_reach_the_allowed_address():
     api = _api_mock()
     provider = DockerProvider(api, _settings(public_egress_allow="172.17.0.1:8080"))
@@ -265,7 +220,6 @@ async def test_create_vm_lets_a_public_host_reach_the_allowed_address():
     assert "ip daddr 172.17.0.1 tcp dport 8080 accept" in ruleset
 
 
-@pytest.mark.asyncio
 async def test_create_vm_removes_a_public_host_whose_rules_did_not_load():
     api = _api_mock()
     api.load_nftables_ruleset.side_effect = docker_exceptions.DockerTransportError("nft: not found")

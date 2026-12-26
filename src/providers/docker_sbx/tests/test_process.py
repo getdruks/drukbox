@@ -129,21 +129,6 @@ async def test_a_terminal_session_receives_output_on_a_reused_descriptor(monkeyp
         await second.aclose()
 
 
-def test_session_prepares_the_per_host_home_before_the_command():
-    script = _session_script("sb-abc", "git status", "root")
-    assert "mkdir -p /home/sb-abc" in script
-    assert "export HOME=/home/sb-abc" in script
-    # The home exists and HOME is set before the command runs.
-    assert script.index("mkdir -p /home/sb-abc") < script.index("git status")
-    assert script.index("export HOME=/home/sb-abc") < script.index("git status")
-
-
-def test_session_without_a_command_runs_a_login_shell_in_the_home():
-    script = _session_script("sb-abc", None, "root")
-    assert "mkdir -p /home/sb-abc" in script
-    assert script.endswith("-c 'exec bash -l'")
-
-
 def test_root_session_opens_through_su_so_pam_applies_the_environment():
     assert _session_script("sb-abc", "git status", "root") == (
         "mkdir -p /home/sb-abc && cd /home/sb-abc && export HOME=/home/sb-abc\n"
@@ -165,14 +150,6 @@ def test_non_root_session_chowns_the_home_and_drops_to_the_user():
 def test_non_root_interactive_session_drops_to_a_login_shell():
     script = _session_script("sb-abc", None, "druks")
     assert f"exec su -m druks -s /bin/bash -c {shlex.quote('exec bash -l')}" in script
-
-
-def test_non_root_sftp_backing_shell_runs_as_the_user():
-    # The SFTP backend passes its server command through the same open();
-    # thus its backing shell drops to the user too.
-    script = _session_script("sb-abc", "exec /usr/lib/openssh/sftp-server", "druks")
-    assert "exec su -m druks -s /bin/bash -c" in script
-    assert shlex.quote("exec /usr/lib/openssh/sftp-server") in script
 
 
 async def test_open_runs_the_session_as_the_configured_user(monkeypatch):

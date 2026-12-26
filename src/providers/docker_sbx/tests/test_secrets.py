@@ -26,21 +26,6 @@ def test_sbx_holds_the_value() -> None:
     assert SbxInjection.needs_value is True
 
 
-async def test_a_github_secret_goes_to_sbx_own_github_service_from_a_file(tmp_path: Path) -> None:
-    api = _api_mock()
-    placeholder = Placeholder.mint(uuid.uuid4(), "github")
-
-    environment = await SbxInjection(api, tmp_path).put_secret(
-        vm="sb-one", service=CATALOG["github"], placeholder=placeholder, value="ghs_real"
-    )
-
-    path = tmp_path / "sb-one" / "github"
-    assert path.read_text() == "ghs_real"
-    api.set_secret.assert_awaited_once_with("github", sandbox="sb-one", command=f"cat {path}")
-    api.set_custom_secret.assert_not_awaited()
-    assert environment == {"GH_TOKEN": str(placeholder)}
-
-
 async def test_any_other_secret_is_a_custom_secret_on_its_host_from_a_file(tmp_path: Path) -> None:
     api = _api_mock()
     placeholder = Placeholder.mint(uuid.uuid4(), "anthropic")
@@ -120,6 +105,7 @@ async def test_the_github_service_under_another_name_is_sbx_own_github_secret(
     )
 
     path = tmp_path / "sb-one" / "github_reviewer"
+    assert path.read_text() == "ghs_real"
     api.set_secret.assert_awaited_once_with("github", sandbox="sb-one", command=f"cat {path}")
     api.set_custom_secret.assert_not_awaited()
     assert environment == {"GH_TOKEN": str(placeholder)}

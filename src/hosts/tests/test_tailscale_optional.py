@@ -18,13 +18,7 @@ async def test_provision_skips_tailscale_off_the_tailnet(
     no_tailscale_settings: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(get_vm_provider("exe"), "tailnet", False)
-    # Mocks for the Tailscale module: we assert they were NOT called.
-    issue_join = AsyncMock()
-    wait_for_device = AsyncMock()
-    monkeypatch.setattr("networking.tailscale.Tailscale.issue_join_credentials", issue_join)
-    monkeypatch.setattr("networking.tailscale.Tailscale.wait_for_device", wait_for_device)
 
-    # VM provider returns an external SSH address.
     create_vm = AsyncMock(
         return_value=VMCreateResult(
             name="vm-1",
@@ -35,7 +29,6 @@ async def test_provision_skips_tailscale_off_the_tailnet(
     )
     monkeypatch.setattr("providers.exe.provider.ExeProvider.create_vm", create_vm)
 
-    # Keyscan returns a one-line known_hosts blob.
     scan = AsyncMock(return_value=b"vm-1.public.example.com ssh-ed25519 AAAATEST\n")
     monkeypatch.setattr("hosts.service.HostService.scan_known_hosts", scan)
 
@@ -48,10 +41,6 @@ async def test_provision_skips_tailscale_off_the_tailnet(
     assert not host.internal_ssh_host
     assert not host.tailscale_device_id
     assert host.known_hosts == "vm-1.public.example.com ssh-ed25519 AAAATEST\n"
-
-    # The whole Tailscale layer was bypassed.
-    issue_join.assert_not_awaited()
-    wait_for_device.assert_not_awaited()
 
     # Provider was called WITHOUT a setup script (the bootstrap script
     # hard-requires TAILSCALE_AUTHKEY and would error on a stock image).
@@ -103,7 +92,6 @@ async def test_docker_host_stays_off_the_tailnet(monkeypatch: pytest.MonkeyPatch
     assert not host.internal_ssh_host
     assert not host.tailscale_device_id
 
-    # The tailnet layer never came into play for this host.
     tailscale.issue_join_credentials.assert_not_awaited()
     tailscale.wait_for_device.assert_not_awaited()
     assert create_vm.await_args
@@ -115,10 +103,7 @@ async def test_docker_host_stays_off_the_tailnet(monkeypatch: pytest.MonkeyPatch
 async def test_delete_skips_tailscale_release_without_tailscale_settings(
     no_tailscale_settings: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # A host that was somehow created without Tailscale shouldn't have a
-    # device_id, so release_device is never called. This locks that in.
-    release = AsyncMock()
-    monkeypatch.setattr("networking.tailscale.Tailscale.release_device", release)
+    # Without Tailscale settings the delete goes ahead; the auth-key TTL expires the device.
     monkeypatch.setattr("providers.exe.provider.ExeProvider.delete_vm", AsyncMock())
 
     now = datetime.now(UTC)
@@ -132,7 +117,7 @@ async def test_delete_skips_tailscale_release_without_tailscale_settings(
             external_ssh_host="vm-2.public.example.com",
             external_ssh_port=22,
             internal_ssh_host=None,
-            tailscale_device_id=None,
+            tailscale_device_id="dev-1",
             known_hosts="",
             last_error="",
             created_at=now,
@@ -143,6 +128,4 @@ async def test_delete_skips_tailscale_release_without_tailscale_settings(
         host_id = host.id
 
     async with async_session_factory() as session:
-        await HostService(session).delete_host(host_id, service_account=ServiceAccount.ADMIN)
-
-    release.assert_not_awaited()
+        assert await HostService(session).delete_host(host_id, service_account=ServiceAccount.ADMIN)

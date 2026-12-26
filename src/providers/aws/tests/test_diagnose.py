@@ -11,7 +11,6 @@ def _settings() -> AwsSettings:
     return AwsSettings(region="eu-central-1", default_image="ami-deadbeef")
 
 
-@pytest.mark.asyncio
 async def test_diagnose_returns_account_and_arn_from_caller_identity() -> None:
     """sts:GetCallerIdentity proves auth + region reachability in one call."""
     api = MagicMock()
@@ -28,7 +27,6 @@ async def test_diagnose_returns_account_and_arn_from_caller_identity() -> None:
     assert "arn=arn:aws:iam::111122223333:user/drukbox" in detail
 
 
-@pytest.mark.asyncio
 async def test_diagnose_raises_on_caller_identity_failure() -> None:
     """STS errors propagate; the orchestrator owns classification + hint."""
     api = MagicMock()

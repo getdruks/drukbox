@@ -11,7 +11,6 @@ def _provider(api: MagicMock) -> DockerSbxProvider:
     return DockerSbxProvider(api, DockerSbxSettings(), docker=MagicMock())
 
 
-@pytest.mark.asyncio
 async def test_diagnose_reports_daemon_reachability():
     api = MagicMock()
     api.sandboxes = AsyncMock(return_value=[{}, {}])
@@ -22,7 +21,6 @@ async def test_diagnose_reports_daemon_reachability():
     )
 
 
-@pytest.mark.asyncio
 async def test_diagnose_raises_when_the_ssh_endpoint_is_unreachable():
     api = MagicMock()
     api.sandboxes = AsyncMock(return_value=[{}, {}])
@@ -34,7 +32,6 @@ async def test_diagnose_raises_when_the_ssh_endpoint_is_unreachable():
         await _provider(api).diagnose()
 
 
-@pytest.mark.asyncio
 async def test_diagnose_raises_so_doctor_can_classify_the_failure():
     api = MagicMock()
     api.sandboxes = AsyncMock(side_effect=DockerSbxTransportError("Not authenticated to Docker"))

@@ -46,6 +46,8 @@ async def test_idle_close_and_lazy_reopen():
 async def test_the_idle_timer_does_not_fire_while_an_operation_is_in_flight():
     backend = _backend(idle_close_seconds=0.05)
     async with backend.session():
+        async with backend.session():
+            pass
         await asyncio.sleep(0.2)  # held open across the idle window
         async with backend.session():
             pass

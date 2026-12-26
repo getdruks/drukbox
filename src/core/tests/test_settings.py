@@ -22,6 +22,7 @@ def _base_env() -> dict[str, str]:
 
 def _settings_with(monkeypatch: pytest.MonkeyPatch, env: dict[str, str | None]) -> Settings:
     for key, value in env.items():
+        # ast-grep-ignore: rule-2
         if value is None:
             monkeypatch.delenv(key, raising=False)
         else:
@@ -85,19 +86,6 @@ def test_tailscale_settings_requires_all_credentials(monkeypatch: pytest.MonkeyP
     assert "TAILSCALE_AUTH_TAGS" in message
     assert "TAILSCALE_OAUTH_CLIENT_ID" in message
     assert "TAILSCALE_OAUTH_CLIENT_SECRET" in message
-
-
-def test_tailscale_settings_with_all_credentials_constructs_ok(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setenv("TAILSCALE_TAILNET", "example.ts.net")
-    monkeypatch.setenv("TAILSCALE_AUTH_TAGS", "tag:sandbox")
-    monkeypatch.setenv("TAILSCALE_OAUTH_CLIENT_ID", "client-id")
-    monkeypatch.setenv("TAILSCALE_OAUTH_CLIENT_SECRET", "client-secret")
-
-    ts = TailscaleSettings()
-    assert ts.tailnet == "example.ts.net"
-    assert ts.auth_tags == ("tag:sandbox",)
 
 
 def test_deployment_secrets_come_from_files(

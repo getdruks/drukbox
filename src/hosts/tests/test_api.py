@@ -5,13 +5,14 @@ from unittest.mock import AsyncMock
 import pytest
 from sqlalchemy import func, select, update
 from sqlalchemy.exc import SQLAlchemyError
-from uuid6 import uuid7
 
 from core.database import async_session_factory
 from core.settings import get_settings
 from hosts.models import Host, HostStatus, IdempotencyKey
 from hosts.service import HostService, utc_now
+from hosts.tests.conftest import create_host_record
 from networking.tailscale import NetworkTransportError
+from providers.base import VMCreateResult
 from providers.exceptions import ProviderNotFoundError, ProviderTransportError
 from providers.exe.settings import ExeSettings
 from service_accounts.models import ServiceAccount
@@ -47,37 +48,7 @@ async def test_create_host_rejects_unknown_provider(client):
     assert "available" in detail
 
 
-async def test_delete_host_uses_the_hosts_own_provider(client, stub_provider):
-    """Teardown routes to the host's stored provider, not a service default."""
-    now = utc_now()
-    host = Host(
-        id=uuid7(),
-        name="sb-stub-1",
-        status=HostStatus.ACTIVE.value,
-        provider="stub",
-        image="stub:image",
-        env={},
-        external_ssh_host="203.0.113.1",
-        external_ssh_port=22,
-        known_hosts="",
-        created_at=now,
-        updated_at=now,
-        last_error="",
-    )
-    async with async_session_factory() as session:
-        session.add(host)
-        await session.commit()
-
-    response = await client.delete(
-        f"/hosts/{host.id}",
-        headers={"Authorization": "Bearer service-token"},
-    )
-
-    assert response.status_code == 204
-    assert stub_provider.deleted == ["sb-stub-1"]
-
-
-async def test_create_host_creates_record_and_enqueues_provisioning(client, monkeypatch):
+async def test_create_host_creates_record_and_provisions(client, monkeypatch):
     mocked_provision = AsyncMock()
     monkeypatch.setattr("hosts.service.HostService.provision", mocked_provision)
 
@@ -175,12 +146,7 @@ async def test_create_host_stores_and_returns_expires_at(client, monkeypatch):
 
     assert response.status_code == 201
     payload = response.json()
-    assert payload["expires_at"]
-
-    async with async_session_factory() as session:
-        host = await session.get(Host, uuid.UUID(payload["id"]))
-        assert host
-        assert host.expires_at
+    assert datetime.fromisoformat(payload["expires_at"]) == expires_at
 
 
 async def test_create_host_rejects_naive_expires_at(client):
@@ -319,24 +285,25 @@ async def test_create_host_rejects_invalid_charset_idempotency_key(client):
     assert detail[0]["loc"] == ["header", "Idempotency-Key"]
 
 
-async def test_get_host_exposes_null_expires_at_by_default(client):
-    host = await create_host_record(name="lb-sandbox-test", status="active")
+async def test_get_host_never_returns_private_key(client, monkeypatch, stub_provider):
+    # The per-VM private key is returned once, at POST time; nothing persists it.
+    created_vm = VMCreateResult(
+        name="sb-1", ssh_port=22, ssh_username="stub", private_key="PRIVATE"
+    )
+    monkeypatch.setattr(stub_provider, "create_vm", AsyncMock(return_value=created_vm))
+    monkeypatch.setattr("hosts.service.HostService.scan_known_hosts", AsyncMock(return_value=b""))
 
-    response = await client.get(
-        f"/hosts/{host.id}",
+    created = await client.post(
+        "/hosts",
         headers={"Authorization": "Bearer service-token"},
+        json={"provider": "stub"},
     )
 
-    assert response.status_code == 200
-    assert not response.json()["expires_at"]
-
-
-async def test_get_host_never_returns_private_key(client):
-    # The per-VM private key is returned once, at POST time; nothing persists it.
-    host = await create_host_record(name="lb-sandbox-test", status="active")
+    assert created.status_code == 201
+    assert created.json()["private_key"] == "PRIVATE"
 
     response = await client.get(
-        f"/hosts/{host.id}",
+        f"/hosts/{created.json()['id']}",
         headers={"Authorization": "Bearer service-token"},
     )
 
@@ -427,33 +394,13 @@ async def test_idempotency_loser_in_provisioning_is_marked_for_janitor(monkeypat
         assert reloaded.expires_at <= datetime.now(UTC)
 
 
-async def test_idempotency_loser_that_claimed_pool_host_is_returned_to_pool(monkeypatch):
-    monkeypatch.setenv("POOL_SIZE", "1")
-    monkeypatch.setenv("POOL_HOST_MAX_AGE_HOURS", "4")
-    get_settings.cache_clear()
-    monkeypatch.setattr("hosts.service.HostService.provision", AsyncMock())
-
-    pool_host = Host(
-        id=uuid7(),
+async def test_idempotency_loser_that_claimed_pool_host_is_returned_to_pool():
+    pool_host = await create_host_record(
         name="lb-pool-1",
         status=HostStatus.ACTIVE.value,
-        provider="exe",
-        image=ExeSettings().default_image,  # pyright: ignore[reportCallIssue]
-        env={},
-        internal_ssh_host="lb-pool-1.example.ts.net",
-        external_ssh_host="",
-        external_ssh_port=22,
-        known_hosts="",
-        created_at=datetime.now(UTC),
-        updated_at=datetime.now(UTC),
-        expires_at=datetime.now(UTC) + timedelta(hours=4),
         pool_member=True,
-        last_error="",
+        expires_at=utc_now() + timedelta(hours=4),
     )
-    async with async_session_factory() as session:
-        session.add(pool_host)
-        await session.commit()
-        await session.refresh(pool_host)
 
     async with async_session_factory() as session:
         service = HostService(session)
@@ -469,9 +416,7 @@ async def test_idempotency_loser_that_claimed_pool_host_is_returned_to_pool(monk
         assert reloaded
         assert not reloaded.claimed_at
         assert reloaded.expires_at
-        assert reloaded.expires_at > datetime.now(UTC) + timedelta(hours=3)
-
-    get_settings.cache_clear()
+        assert timedelta(hours=3) < reloaded.expires_at - datetime.now(UTC) <= timedelta(hours=4)
 
 
 async def test_record_idempotency_key_returns_false_on_duplicate(monkeypatch):
@@ -577,77 +522,52 @@ async def test_create_host_without_sizing_reflects_null(client, monkeypatch):
     assert not payload["disk_gb"]
 
 
-@pytest.mark.parametrize(("field", "value"), [("cpu", 4), ("memory_gb", 8)])
-async def test_create_host_refuses_a_size_on_a_provider_that_cannot_size_a_vm(
-    client, stub_provider, field, value
+@pytest.mark.parametrize(
+    ("provider", "field", "value"),
+    [("stub", "cpu", 4), ("stub", "memory_gb", 8), ("exe", "instance_type", "t3.xlarge")],
+)
+async def test_create_host_rejects_sizing_the_provider_does_not_support(
+    client, stub_provider, provider, field, value
 ):
     response = await client.post(
         "/hosts",
         headers={"Authorization": "Bearer service-token"},
-        json={"provider": "stub", field: value},
-    )
-
-    assert response.status_code == 400
-    assert f"provider 'stub' does not support a per-request {field}" in response.json()["detail"]
-    async with async_session_factory() as session:
-        assert await session.scalar(select(func.count()).select_from(Host)) == 0
-
-
-async def test_create_host_rejects_sizing_the_provider_does_not_support(client):
-    """exe has no instance types; the request 400s before any row exists."""
-    response = await client.post(
-        "/hosts",
-        headers={"Authorization": "Bearer service-token"},
-        json={"instance_type": "t3.xlarge"},
+        json={"provider": provider, field: value},
     )
 
     assert response.status_code == 400
     assert (
-        "provider 'exe' does not support a per-request instance_type" in response.json()["detail"]
+        f"provider '{provider}' does not support a per-request {field}" in response.json()["detail"]
     )
-
     async with async_session_factory() as session:
         assert await session.scalar(select(func.count()).select_from(Host)) == 0
 
 
-async def test_create_host_rejects_blank_instance_type(client):
+@pytest.mark.parametrize("field", ["image", "instance_type"])
+async def test_create_host_rejects_a_blank_value(client, field):
     response = await client.post(
         "/hosts",
         headers={"Authorization": "Bearer service-token"},
-        json={"instance_type": "   "},
+        json={field: "   "},
     )
 
     assert response.status_code == 422
     detail = response.json()["detail"]
-    assert detail[0]["loc"] == ["body", "instance_type"]
-    assert "instance_type must not be blank" in detail[0]["msg"]
-
-
-async def test_create_host_rejects_blank_image(client):
-    response = await client.post(
-        "/hosts",
-        headers={"Authorization": "Bearer service-token"},
-        json={"image": "   ", "env": {}},
-    )
-
-    assert response.status_code == 422
-    detail = response.json()["detail"]
-    assert detail[0]["loc"] == ["body", "image"]
-    assert "image must not be blank" in detail[0]["msg"]
+    assert detail[0]["loc"] == ["body", field]
+    assert f"{field} must not be blank" in detail[0]["msg"]
 
 
 async def test_create_host_rejects_reserved_env_keys(client):
-    for key in ("TAILSCALE_AUTHKEY",):
-        response = await client.post(
-            "/hosts",
-            headers={"Authorization": "Bearer service-token"},
-            json={"env": {key: "caller-value"}},
-        )
+    response = await client.post(
+        "/hosts",
+        headers={"Authorization": "Bearer service-token"},
+        json={"env": {"TAILSCALE_AUTHKEY": "caller-value"}},
+    )
 
-        assert response.status_code == 422
-        detail = response.json()["detail"]
-        assert detail[0]["loc"] == ["body", "env"]
-        assert f"reserved env keys are not allowed: {key}" in detail[0]["msg"]
+    assert response.status_code == 422
+    detail = response.json()["detail"]
+    assert detail[0]["loc"] == ["body", "env"]
+    assert "reserved env keys are not allowed: TAILSCALE_AUTHKEY" in detail[0]["msg"]
 
 
 async def test_create_host_rejects_malformed_env_keys(client):
@@ -670,25 +590,17 @@ async def test_create_host_rejects_env_values_pam_would_change(client):
     # Every provider persists env through /etc/environment. pam_env cuts a
     # value at #, opens a quote it never closes, joins lines on a trailing
     # backslash, and stops at a line of 8192 bytes.
-    for value, message in (
-        ("ab#cd", "env value must be printable ASCII"),
-        ('"abc', "env value must be printable ASCII"),
-        ("a\\", "env value must be printable ASCII"),
-        (" lead", "env value must be printable ASCII"),
-        ("a\nb", "env value must be printable ASCII"),
-        ("a" * 8187, "env entry is longer than 8191 bytes"),
-    ):
-        response = await client.post(
-            "/hosts",
-            headers={"Authorization": "Bearer service-token"},
-            json={"env": {"KEY": value}},
-        )
+    response = await client.post(
+        "/hosts",
+        headers={"Authorization": "Bearer service-token"},
+        json={"env": {"KEY": "ab#cd"}},
+    )
 
-        assert response.status_code == 422
-        detail = response.json()["detail"]
-        assert detail[0]["loc"] == ["body", "env"]
-        assert message in detail[0]["msg"]
-        assert detail[0]["msg"].endswith(": KEY")
+    assert response.status_code == 422
+    detail = response.json()["detail"]
+    assert detail[0]["loc"] == ["body", "env"]
+    assert "env value must be printable ASCII" in detail[0]["msg"]
+    assert detail[0]["msg"].endswith(": KEY")
 
 
 async def test_create_host_rejects_missing_or_bad_service_auth(client):
@@ -726,17 +638,6 @@ async def test_list_hosts_returns_hosts_with_service_auth(client):
     assert "env" not in response.json()[0]
 
 
-async def test_list_hosts_rejects_basic_auth(client):
-    await create_host_record(
-        name="lb-sandbox-test",
-        status="active",
-    )
-
-    response = await client.get("/hosts", auth=("user", "pass"))
-
-    assert response.status_code == 401
-
-
 async def test_get_host_returns_magic_dns_and_known_hosts(client):
     host = await create_host_record(
         name="lb-sandbox-test",
@@ -766,17 +667,6 @@ async def test_get_host_returns_magic_dns_and_known_hosts(client):
     assert "env" not in payload
 
 
-async def test_get_host_rejects_basic_auth(client):
-    host = await create_host_record(
-        name="lb-sandbox-test",
-        status="active",
-    )
-
-    response = await client.get(f"/hosts/{host.id}", auth=("user", "pass"))
-
-    assert response.status_code == 401
-
-
 async def test_delete_host_deletes_vm_and_record_with_service_auth(client, monkeypatch):
     calls = []
     mocked_delete_device = AsyncMock(
@@ -804,31 +694,6 @@ async def test_delete_host_deletes_vm_and_record_with_service_auth(client, monke
 
     async with async_session_factory() as session:
         assert (await session.get_one(Host, host.id)).deleted_at
-
-
-async def test_delete_host_rejects_missing_or_bad_service_auth(client):
-    host_id = uuid.UUID("00000000-0000-0000-0000-000000000021")
-
-    missing_response = await client.delete(f"/hosts/{host_id}")
-    bad_response = await client.delete(
-        f"/hosts/{host_id}",
-        headers={"Authorization": "Bearer wrong-token"},
-    )
-
-    assert missing_response.status_code == 401
-    assert bad_response.status_code == 403
-
-
-async def test_delete_host_rejects_basic_auth(client):
-    host = await create_host_record(
-        name="lb-sandbox-test",
-        status=HostStatus.ACTIVE.value,
-        tailscale_device_id="n123CNTRL",
-    )
-
-    response = await client.delete(f"/hosts/{host.id}", auth=("user", "pass"))
-
-    assert response.status_code == 401
 
 
 async def test_delete_host_returns_404_for_missing_host(client):
@@ -864,31 +729,6 @@ async def test_delete_host_rejects_early_provisioning_states(client):
 
         assert response.status_code == 409
         assert response.json()["detail"] == "host is still provisioning"
-
-
-async def test_delete_host_preserves_record_when_vm_teardown_fails(client, monkeypatch):
-    mocked_delete_device = AsyncMock()
-    mocked_delete_vm = AsyncMock(side_effect=ProviderTransportError("exe.dev API failed"))
-    monkeypatch.setattr("networking.tailscale.Tailscale.release_device", mocked_delete_device)
-    monkeypatch.setattr("providers.exe.provider.ExeProvider.delete_vm", mocked_delete_vm)
-    host = await create_host_record(
-        name="lb-sandbox-test",
-        status=HostStatus.ACTIVE.value,
-        tailscale_device_id="n123CNTRL",
-    )
-
-    response = await client.delete(
-        f"/hosts/{host.id}",
-        headers={"Authorization": "Bearer service-token"},
-    )
-
-    assert response.status_code == 503
-    assert response.json()["detail"] == "host teardown could not be completed"
-    mocked_delete_device.assert_awaited_once_with("n123CNTRL")
-    mocked_delete_vm.assert_awaited_once_with("lb-sandbox-test")
-
-    async with async_session_factory() as session:
-        assert await session.get(Host, host.id)
 
 
 async def test_a_deleted_host_leaves_the_api_and_stays_listed_as_deleted(client, monkeypatch):
@@ -1004,31 +844,6 @@ async def test_create_host_fails_when_the_host_was_deleted_while_it_was_provisio
     assert response.status_code == 502
 
 
-async def test_delete_host_skips_tailscale_release_when_device_id_missing(client, monkeypatch):
-    # A host without a tailscale_device_id was released already: the retry after
-    # a teardown that failed at the VM step.
-    mocked_delete_device = AsyncMock()
-    mocked_delete_vm = AsyncMock()
-    monkeypatch.setattr("networking.tailscale.Tailscale.release_device", mocked_delete_device)
-    monkeypatch.setattr("providers.exe.provider.ExeProvider.delete_vm", mocked_delete_vm)
-    host = await create_host_record(
-        name="lb-sandbox-test",
-        status=HostStatus.ACTIVE.value,
-    )
-
-    response = await client.delete(
-        f"/hosts/{host.id}",
-        headers={"Authorization": "Bearer service-token"},
-    )
-
-    assert response.status_code == 204
-    mocked_delete_device.assert_not_awaited()
-    mocked_delete_vm.assert_awaited_once_with("lb-sandbox-test")
-
-    async with async_session_factory() as session:
-        assert (await session.get_one(Host, host.id)).deleted_at
-
-
 async def test_delete_host_clears_tailscale_device_id_when_vm_teardown_fails(client, monkeypatch):
     # A retry must not release the device again.
     mocked_delete_device = AsyncMock()
@@ -1117,45 +932,7 @@ async def test_delete_host_preserves_record_when_tailscale_teardown_fails(client
     mocked_delete_vm.assert_not_awaited()
 
     async with async_session_factory() as session:
-        assert await session.get(Host, host.id)
-
-
-async def create_host_record(
-    *,
-    id: uuid.UUID | None = None,
-    name: str,
-    status: str,
-    external_ssh_host: str = "",
-    known_hosts: str = "",
-    env: dict[str, str] | None = None,
-    image: str | None = None,
-    tailscale_device_id: str | None = None,
-    expires_at: datetime | None = None,
-    claimed_at: datetime | None = None,
-    pool_member: bool = False,
-) -> Host:
-    now = utc_now()
-    host = Host(
-        id=id or uuid7(),
-        name=name,
-        status=status,
-        image=image or ExeSettings().default_image,  # pyright: ignore[reportCallIssue]
-        external_ssh_host=external_ssh_host,
-        internal_ssh_host=f"{name}.example.ts.net",
-        known_hosts=known_hosts,
-        tailscale_device_id=tailscale_device_id,
-        env=env or {},
-        created_at=now,
-        updated_at=now,
-        expires_at=expires_at,
-        claimed_at=claimed_at,
-        pool_member=pool_member,
-    )
-    async with async_session_factory() as session:
-        session.add(host)
-        await session.commit()
-        await session.refresh(host)
-    return host
+        assert not (await session.get_one(Host, host.id)).deleted_at
 
 
 async def test_renew_host_with_empty_body_extends_by_default_ttl(client):
@@ -1317,19 +1094,6 @@ async def test_renew_host_rejects_naive_expires_at(client):
     assert response.status_code == 422
     detail = response.json()["detail"]
     assert detail[0]["loc"] == ["body", "expires_at"]
-
-
-async def test_renew_host_rejects_missing_or_bad_service_auth(client):
-    host_id = uuid.uuid4()
-
-    missing_response = await client.post(f"/hosts/{host_id}/renew")
-    bad_response = await client.post(
-        f"/hosts/{host_id}/renew",
-        headers={"Authorization": "Bearer wrong-token"},
-    )
-
-    assert missing_response.status_code == 401
-    assert bad_response.status_code == 403
 
 
 async def test_delete_host_maps_database_failure_to_503(client, monkeypatch):

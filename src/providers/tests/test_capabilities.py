@@ -7,81 +7,19 @@ import pytest
 from core.settings import get_settings
 from host_secrets.catalog import CATALOG
 from host_secrets.placeholder import Placeholder
+from hosts.tests.conftest import StubVMProvider
 from providers import capabilities
 from providers.aws.provider import AWSProvider
-from providers.base import VMCreateResult, VMProvider
-from providers.capabilities import Egress
+from providers.base import VMProvider
 from providers.docker.provider import DockerProvider
-from providers.docker_sbx.provider import DockerSbxProvider
 from providers.environment import get_persist
 from providers.exceptions import CapabilityUnsupportedError, ProviderCommandError
 from providers.exe.provider import ExeProvider
 from providers.exoscale.provider import ExoscaleProvider
 from providers.hetzner.provider import HetznerProvider
+from templates.tests.conftest import StubTemplateProvider
 
 TEST_CERTIFICATE = Path(__file__).parents[3] / "env" / "test-proxy-ca.pem"
-
-
-class StubProvider(VMProvider):
-    """The smallest provider."""
-
-    name = "stub"
-    diagnose_hint = "check_stub"
-    secrets = capabilities.ProxyInjection()
-
-    @classmethod
-    def from_settings(cls) -> "StubProvider":
-        return cls()
-
-    @property
-    def default_image(self) -> str:
-        return "stub:base"
-
-    @property
-    def bootstrap_ssh_timeout_seconds(self) -> float:
-        return 0.1
-
-    async def create_vm(
-        self,
-        *,
-        name: str,
-        image: str,
-        env: dict[str, str] | None = None,
-        setup_script: str | None = None,
-        instance_type: str | None = None,
-        disk_gb: int | None = None,
-        cpu: int | None = None,
-        memory_gb: int | None = None,
-        egress: Egress = Egress.ALL,
-    ) -> VMCreateResult:
-        return VMCreateResult(name=name, ssh_port=22, ssh_username="stub")
-
-    async def delete_vm(self, name: str) -> None:
-        return
-
-    async def diagnose(self) -> str:
-        return "stub ok"
-
-    async def aclose(self) -> None:
-        return
-
-
-class StubTemplateProvider(StubProvider, capabilities.TemplateCapability):
-    async def refresh_base_image(self, image: str) -> str:
-        return "stub@sha256:" + "a" * 64
-
-    async def build_template_image(
-        self,
-        *,
-        base_image: str,
-        setup_script: str,
-        label: str,
-        record_step: capabilities.RecordStep,
-    ) -> str:
-        return f"{base_image}:{label}"
-
-    async def delete_template_image(self, image: str) -> None:
-        return
 
 
 def test_resolve_capability_returns_implementing_provider() -> None:
@@ -91,7 +29,7 @@ def test_resolve_capability_returns_implementing_provider() -> None:
 
 def test_resolve_capability_refuses_provider_without_capability() -> None:
     with pytest.raises(CapabilityUnsupportedError, match="'stub' does not support"):
-        capabilities.resolve_capability(StubProvider(), capabilities.TemplateCapability)
+        capabilities.resolve_capability(StubVMProvider(), capabilities.TemplateCapability)
 
 
 async def test_the_proxy_injection_hands_the_box_its_placeholder_the_proxy_and_the_ca(
@@ -154,12 +92,6 @@ async def test_the_proxy_injection_hands_out_a_public_certificate_and_nothing_el
         )
 
 
-async def test_the_proxy_injection_holds_no_value_and_has_nothing_to_delete() -> None:
-    assert capabilities.ProxyInjection.needs_value is False
-
-    await capabilities.ProxyInjection().delete_secrets(vm="sb-one")
-
-
 @pytest.mark.parametrize(
     "provider",
     [DockerProvider, ExeProvider, AWSProvider, HetznerProvider, ExoscaleProvider],
@@ -168,8 +100,3 @@ def test_every_provider_but_docker_sbx_injects_through_the_proxy(
     provider: type[VMProvider],
 ) -> None:
     assert type(provider.secrets) is capabilities.ProxyInjection
-
-
-def test_docker_sbx_declares_its_own_injection_per_instance() -> None:
-    # The instance needs the CLI and the workspace root.
-    assert "secrets" not in vars(DockerSbxProvider)

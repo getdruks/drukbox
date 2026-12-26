@@ -1,5 +1,6 @@
 import asyncio
 import json
+import traceback
 from collections.abc import AsyncIterator
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -12,7 +13,6 @@ from providers import exceptions
 from providers.boat.api import BoatAPI
 from providers.boat.provider import BoatProvider
 from providers.boat.settings import BoatSettings
-from providers.registry import get_provider_names
 from providers.ssh_keys import generate_ed25519_keypair
 from providers.tests.builder import Builder
 
@@ -153,7 +153,7 @@ async def test_bootstrap_failure_does_not_return_a_host_or_leak_output(provider,
     )
     with pytest.raises(exceptions.ProviderCommandError) as error:
         await provider.create_vm(name="host-1", image="default")
-    assert "sensitive-output" not in str(error.value)
+    assert "sensitive-output" not in "".join(traceback.format_exception(error.value))
     assert sandbox["delete"].called
 
 
@@ -260,14 +260,9 @@ async def test_invalid_response_is_typed(provider, respx_mock, body):
         await provider.diagnose()
 
 
-def test_provider_is_registered():
-    assert "boat" in get_provider_names()
-
-
 async def test_close_releases_http_client(provider):
-    with patch.object(provider.api, "aclose", new_callable=AsyncMock) as close:
-        await provider.aclose()
-    close.assert_awaited_once()
+    await provider.aclose()
+    assert provider.api.client.is_closed
 
 
 @pytest.fixture

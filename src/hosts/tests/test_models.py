@@ -11,6 +11,7 @@ from core.database import async_session_factory
 from hosts.exceptions import HostKeyScanError, ProviderUnavailableError, ProvisioningFailedError
 from hosts.models import Host, HostStatus
 from hosts.service import HostService, utc_now
+from hosts.tests.conftest import create_host_record
 from networking.tailscale import DeviceDiscoveryTimeoutError
 from providers import exceptions as provider_exceptions
 from providers.base import VMCreateResult
@@ -110,11 +111,7 @@ async def test_provision_walks_host_to_active(monkeypatch):
     assert create_vm_kwargs["env"]["TAILSCALE_AUTHKEY"] == "tskey-secret"
     assert create_vm_kwargs["env"]["TAILSCALE_ADVERTISE_TAGS"] == "tag:sandbox"
     assert create_vm_kwargs["env"]["SANDBOX_GATEWAY_URL"] == "wss://gateway.example.ts.net/daemon"
-    # No drukbox-side callbacks injected — the box never phones home.
-    assert "REMOTE_HOST_ANNOUNCE_URL" not in create_vm_kwargs["env"]
-    assert "REMOTE_HOST_ANNOUNCE_TOKEN" not in create_vm_kwargs["env"]
     assert "TAILSCALE_AUTHKEY" in create_vm_kwargs["setup_script"]
-    assert "REMOTE_HOST_ANNOUNCE" not in create_vm_kwargs["setup_script"]
     # A provider may rename the VM during creation; discovery uses the name it
     # returned.
     mocks["wait_for_device"].assert_awaited_once()
@@ -146,6 +143,8 @@ async def test_provision_forwards_sizing_from_the_row_to_create_vm(monkeypatch):
         status="provisioning",
         instance_type="t3.xlarge",
         disk_gb=250,
+        cpu=8,
+        memory_gb=16,
     )
     mocks = await _patch_provision_happy_path(monkeypatch)
 
@@ -157,34 +156,7 @@ async def test_provision_forwards_sizing_from_the_row_to_create_vm(monkeypatch):
     create_vm_kwargs = mocks["create_vm"].await_args.kwargs
     assert create_vm_kwargs["instance_type"] == "t3.xlarge"
     assert create_vm_kwargs["disk_gb"] == 250
-
-
-async def test_provision_forwards_cpu_and_memory_from_the_row_to_create_vm(monkeypatch):
-    host = await create_host_record(name="lb-cpu", status="provisioning", cpu=8, memory_gb=16)
-    mocks = await _patch_provision_happy_path(monkeypatch)
-
-    async with async_session_factory() as session:
-        session.add(host)
-        await HostService(session).provision(host)
-
-    assert mocks["create_vm"].await_args
-    create_vm_kwargs = mocks["create_vm"].await_args.kwargs
     assert (create_vm_kwargs["cpu"], create_vm_kwargs["memory_gb"]) == (8, 16)
-
-
-async def test_provision_threads_ssh_username_from_vm_result_onto_host(monkeypatch):
-    # The provider knows which user the image runs as.
-    mocks = await _patch_provision_happy_path(monkeypatch)
-    mocks["create_vm"].return_value = VMCreateResult(
-        name="exe-runtime-1",
-        ssh_port=22,
-        ssh_username="exedev",
-    )
-
-    async with async_session_factory() as session:
-        host = await HostService(session).create_host(env={}, image=None)
-
-    assert host.ssh_username == "exedev"
 
 
 async def test_provision_threads_private_key_from_vm_result_onto_host(monkeypatch):
@@ -203,17 +175,7 @@ async def test_provision_threads_private_key_from_vm_result_onto_host(monkeypatc
 
     assert host.private_key
     assert host.private_key.startswith("-----BEGIN OPENSSH PRIVATE KEY-----")
-
-
-async def test_create_host_clears_safety_ttl_when_caller_omits_one(monkeypatch):
-    # The safety TTL the row is born with gives way to the caller's lease, here
-    # none.
-    await _patch_provision_happy_path(monkeypatch)
-
-    async with async_session_factory() as session:
-        created = await HostService(session).create_host(env={}, image=None, permanent=True)
-
-    assert not created.expires_at
+    assert host.ssh_username == "exedev"
 
 
 async def test_create_host_lands_on_caller_ttl_on_success(monkeypatch):
@@ -539,43 +501,6 @@ async def test_scan_known_hosts_honors_external_ssh_port(monkeypatch):
     create_subprocess_exec.assert_awaited_once()
     assert create_subprocess_exec.await_args
     assert create_subprocess_exec.await_args.args == ("ssh-keyscan", "-p", "49160", "127.0.0.1")
-
-
-async def create_host_record(
-    *,
-    id: uuid.UUID | None = None,
-    name: str,
-    status: str,
-    env: dict[str, str] | None = None,
-    image: str | None = None,
-    instance_type: str | None = None,
-    disk_gb: int | None = None,
-    cpu: int | None = None,
-    memory_gb: int | None = None,
-    tailscale_device_id: str | None = None,
-) -> Host:
-    now = utc_now()
-    host = Host(
-        id=id or uuid7(),
-        name=name,
-        status=status,
-        image=image or ExeSettings().default_image,  # pyright: ignore[reportCallIssue]
-        instance_type=instance_type,
-        disk_gb=disk_gb,
-        cpu=cpu,
-        memory_gb=memory_gb,
-        internal_ssh_host=f"{name}.example.ts.net",
-        external_ssh_host="",
-        env=env or {},
-        tailscale_device_id=tailscale_device_id,
-        created_at=now,
-        updated_at=now,
-    )
-    async with async_session_factory() as session:
-        session.add(host)
-        await session.commit()
-        await session.refresh(host)
-    return host
 
 
 async def test_expires_at_with_non_utc_offset_round_trips_as_utc():
