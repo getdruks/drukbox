@@ -7,7 +7,8 @@ behind these defaults, read [Security](security.md).
 ## Image and processes
 
 One image serves everything — API, maintenance commands, migrations.
-It's published to `ghcr.io/getdruks/drukbox` on every release; build
+Each push to main publishes it to `ghcr.io/getdruks/drukbox` with the tags
+`main`, `sha-<commit>`, and `latest`. Build with
 `docker build -t ghcr.io/getdruks/drukbox .` only to run a local change. The
 secrets proxy image, `ghcr.io/getdruks/drukbox/proxy`, is published beside it
 with the same tags.
@@ -51,8 +52,9 @@ to keep the credential-holding control plane off other interfaces.
 
 A process reads a setting from a file in `/run/secrets` when that directory
 exists. The file name is the variable name, for example
-`/run/secrets/DATABASE_URL`. This applies to the core, exe.dev, Hetzner,
-Exoscale, and Tailscale settings. Put each secret in a file and keep the other
+`/run/secrets/DATABASE_URL`. Every settings group reads files except AWS,
+Docker, Docker Sandboxes, the SSH gateway, and the secrets exchange. Put each
+secret in a file and keep the other
 settings in `drukbox.env`. Then `docker inspect` does not show the secrets, and
 subprocesses do not inherit them.
 
@@ -321,6 +323,13 @@ sandbox still sleeps. The gateway answers a client's `limits@openssh.com`
 request with the sandbox server's own limits, so the client sizes its
 packets to what that server accepts.
 
+SFTP reads, writes, and stats files, sets attributes by path, makes
+directories, removes files, and resolves paths. It refuses directory listing,
+rename, directory removal, symbolic and hard links, locks, `fsync`, and
+filesystem statistics. It also refuses attribute changes on a symbolic link
+itself and on an open handle (`fsetstat`), so an upload that preserves the
+file mode can fail.
+
 Forward a local port to a service that listens on the sandbox loopback:
 
 ```bash
@@ -532,9 +541,7 @@ in `GH_TOKEN`, git pointed at gh, and SSH remotes rewritten to HTTPS. That
 sandbox needs `git` and `gh`. The docker sandbox image has both. Keep
 `flow_detail` at `1` or below. A
 higher level prints request headers, and after the swap those carry the
-real credential. Real credentials exist in three places only. They are
-encrypted in Postgres, they pass through the exchange process for one
-request, and they pass through the proxy for one request.
+real credential. See [what the proxy protects](security.md#what-the-proxy-protects).
 
 The proxy is opt in. A deployment with only docker-sbx starts none, since
 sbx does the swap itself. The exchange process runs there too. It fetches a
@@ -600,13 +607,15 @@ deployment (it provisions and destroys a real host — disposable
 infrastructure only):
 
 ```bash
-SERVICE_URL=http://localhost:8780 SERVICE_TOKEN=... npm --prefix api-tests test
+SERVICE_URL=http://localhost:8780 SERVICE_TOKEN=... DEFAULT_HOST_PROVIDER=<name> npm --prefix api-tests test
 ```
+
+`<name>` is the provider that the deployment runs.
 
 ## Configuration reference
 
-A core, exe.dev, Hetzner, Exoscale, or Tailscale variable can also come from a
-file. See [Secret files](#secret-files).
+A variable can also come from a file. See [Secret files](#secret-files) for
+the exceptions.
 
 Core, required:
 
@@ -668,9 +677,6 @@ account's shared capacity. They are its ceiling, not a reservation: the VM
 shares that capacity with the account's other VMs.
 exe.dev refuses a size over the account's plan, and the host goes to
 `error` with its reason.
-
-exe.dev provider:
-
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
@@ -802,8 +808,3 @@ The published image does not contain the `sbx` CLI. Mount the binary and
 the sbx directories of the host, as
 [Local microVMs with Docker Sandboxes](#local-microvms-with-docker-sandboxes)
 shows.
-
-## Daytona
-
-See [Daytona setup](daytona.md) for image preparation, all provider settings,
-Tailscale SSH, and lifecycle limits.

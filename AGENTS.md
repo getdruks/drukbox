@@ -51,6 +51,7 @@ documented in this repo.
 src/
   api/               # FastAPI app and global handlers
   core/              # Settings, database, exception base
+  diagnostics/       # /doctor dependency checks
   service_accounts/  # Service account API, model, and exceptions
   hosts/             # Host API, models, schemas, service, janitor, pool, auth
   host_secrets/      # Secret catalog and placeholders
@@ -151,8 +152,9 @@ provider is unavailable for a moment (`ProviderUnavailableError`), the response
 is `503` with `Retry-After` instead.
 
 The effective host image is captured on the host record at creation time. If
-`POST /hosts` omits `image`, store `EXE_DEFAULT_IMAGE`; provisioning must use the
-stored `host.image`, not the current runtime default.
+`POST /hosts` omits `image` and `template`, store the selected provider's
+`default_image`; provisioning must use the stored `host.image`, not the current
+runtime default.
 
 Every host is a renewable lease. `POST /hosts` without `expires_at` stores
 `now + LEASE_DEFAULT_TTL`; an explicit `expires_at: null` is the deliberate
@@ -178,7 +180,7 @@ Removing a service account hands its deleted hosts to `admin` too.
 
 Deletion blocks early provisioning states where deletion can race VM creation.
 For VM-backed states, if `host.tailscale_device_id` is present, release that
-Tailscale device and clear the column before deleting the VM and DB row.
+Tailscale device and clear the column before deleting the VM and marking the row.
 
 If provider teardown fails, keep the DB row so deletion can be retried. Because
 `tailscale_device_id` is cleared as soon as Tailscale release succeeds, retrying

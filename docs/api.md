@@ -108,10 +108,12 @@ can start at once. A host limit of `0` gets the same `503`, so a caller
 that waits on `Retry-After` waits until an admin changes the limit. The
 admin key has no service account limit.
 
-`POST /hosts` returns `422` with `ISSUER_REFUSED` when the issuer refuses a
-secret until a person acts. The detail is the issuer's reason, for example
-that the GitHub App is not on the repository. A retry gets the same answer
-until then.
+On docker-sbx, drukbox fetches an issuer's value at create. When the issuer
+refuses it until a person acts, `POST /hosts` returns `422` with
+`ISSUER_REFUSED`. The detail is the issuer's reason, for example that the
+GitHub App is not on the repository. A retry gets the same answer until then.
+On the other providers the create returns `201`, and the proxy answers `403`
+with the reason when the sandbox uses the secret.
 
 ## Refresh a host secret
 
