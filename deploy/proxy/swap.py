@@ -48,8 +48,9 @@ class Route(NamedTuple):
 
     def serves(self, path: str) -> bool:
         """The path or one below it. A dot segment never counts: the upstream could
-        resolve it to a path outside."""
-        path = urllib.parse.unquote(urllib.parse.urlsplit(path).path)
+        resolve it to a path outside. The target is no URL: a parser would read a
+        host in ``//x/mcp`` and drop what follows a ``#``, and the upstream gets both."""
+        path = urllib.parse.unquote(path.partition("?")[0])
         if {".", ".."} & set(path.split("/")):
             return False
         return path == self.path or path.startswith(f"{self.path}/")
