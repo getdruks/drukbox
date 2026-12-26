@@ -43,6 +43,19 @@ async def test_idle_close_and_lazy_reopen():
     assert LocalProcess.open_count == 2
 
 
+async def test_a_server_that_ended_is_replaced_on_the_next_use():
+    backend = _backend()
+    async with backend.session():
+        assert backend._process and backend._recv_task
+        await backend._process.aclose()
+        await asyncio.wait([backend._recv_task], timeout=5)
+
+    async with backend.session() as handler:
+        assert (await handler.realpath(b"/"))[0][0].filename == b"/"
+    await backend.aclose()
+    assert LocalProcess.open_count == 2
+
+
 async def test_the_idle_timer_does_not_fire_while_an_operation_is_in_flight():
     backend = _backend(idle_close_seconds=0.05)
     async with backend.session():

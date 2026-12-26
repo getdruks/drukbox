@@ -1,10 +1,13 @@
 import asyncio
 import os
+from unittest.mock import MagicMock
 
 import asyncssh
 import pytest
+from asyncssh.constants import FXF_READ
 
 from gateway import server as gateway_server
+from gateway.backend import SandboxSftpBackend
 from gateway.sftp import GatewaySFTPServer
 from gateway.tests.conftest import insert_active_host
 from gateway.tests.localprocess import SFTP_SERVER, LocalProcess
@@ -79,6 +82,26 @@ async def test_an_operation_error_reaches_the_caller_and_keeps_the_session(conne
         probe = tmp_path / "probe"
         probe.write_bytes(b"ok")
         assert await sftp.isfile(str(probe))
+
+
+async def test_a_handle_of_an_ended_server_never_reaches_another_file(tmp_path):
+    (tmp_path / "first").write_bytes(b"first")
+    (tmp_path / "second").write_bytes(b"second")
+    backend = SandboxSftpBackend(LocalProcess, "sb-stale", idle_close_seconds=0.05)
+    server = GatewaySFTPServer(MagicMock(), backend)
+    read_only = FXF_READ, asyncssh.SFTPAttrs()
+
+    first = await server.open(os.fsencode(tmp_path / "first"), *read_only)
+    await asyncio.sleep(0.2)  # the idle close ends the server
+    second = await server.open(os.fsencode(tmp_path / "second"), *read_only)
+
+    assert first.handle == second.handle
+    for operation in (server.read(first, 0, 9), server.write(first, 0, b"x"), server.fstat(first)):
+        with pytest.raises(asyncssh.SFTPFailure, match="no longer open"):
+            await operation
+    await server.close(first)
+    assert await server.read(second, 0, 9) == b"second"
+    await backend.aclose()
 
 
 async def test_tail_pattern_polls_without_a_per_poll_process_open(connected, tmp_path):

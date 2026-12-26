@@ -3,15 +3,30 @@
 # each server handle straight to the client, so the handle-argument and
 # override checks do not apply here.
 # pyright: reportArgumentType=false, reportIncompatibleMethodOverride=false
-from typing import cast
+from typing import NamedTuple, cast
 
 import asyncssh
 from asyncssh.packet import SSHPacket
+from asyncssh.sftp import SFTPClientHandler
 
 from gateway.backend import SandboxSftpBackend
 
 # A stat with these flags asks the server for every attribute it knows.
 _STAT_ALL = 0x8000_01FD
+
+
+class OpenFile(NamedTuple):
+    """A file that the caller holds open, and the server process that opened it.
+    Each process counts its handles from zero, so a handle that reached a later
+    process could name another file there."""
+
+    handler: SFTPClientHandler
+    handle: bytes
+
+    def handle_for(self, handler: SFTPClientHandler) -> bytes:
+        if handler is self.handler:
+            return self.handle
+        raise asyncssh.SFTPFailure("the file is no longer open, open it again")
 
 
 class GatewaySFTPServer(asyncssh.SFTPServer):
@@ -30,24 +45,26 @@ class GatewaySFTPServer(asyncssh.SFTPServer):
 
     async def open(self, path, pflags, attrs):
         async with self._backend.session() as handler:
-            return await handler.open(path, pflags, attrs)
+            return OpenFile(handler, await handler.open(path, pflags, attrs))
 
-    async def close(self, file_obj):
+    async def close(self, file_obj: OpenFile):
         async with self._backend.session() as handler:
-            await handler.close(file_obj)
+            # A file goes with its process.
+            if handler is file_obj.handler:
+                await handler.close(file_obj.handle)
 
-    async def read(self, file_obj, offset, size):
+    async def read(self, file_obj: OpenFile, offset, size):
         async with self._backend.session() as handler:
-            data, _ = await handler.read(file_obj, offset, size)
+            data, _ = await handler.read(file_obj.handle_for(handler), offset, size)
             return data
 
-    async def write(self, file_obj, offset, data):
+    async def write(self, file_obj: OpenFile, offset, data):
         async with self._backend.session() as handler:
-            return await handler.write(file_obj, offset, data)
+            return await handler.write(file_obj.handle_for(handler), offset, data)
 
-    async def fstat(self, file_obj):
+    async def fstat(self, file_obj: OpenFile):
         async with self._backend.session() as handler:
-            return await handler.fstat(file_obj, _STAT_ALL)
+            return await handler.fstat(file_obj.handle_for(handler), _STAT_ALL)
 
     async def stat(self, path):
         async with self._backend.session() as handler:
