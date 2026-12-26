@@ -20,14 +20,12 @@ class HetznerAPI:
         self,
         *,
         token: str,
-        default_image: str,
         location: str,
         server_type: str,
         timeout: float = 30.0,
         connect_timeout: float = 5.0,
     ) -> None:
         self.token = token
-        self.default_image = default_image
         self.location = location
         self.server_type = server_type
         self.timeout = httpx.Timeout(timeout, connect=connect_timeout)
@@ -37,7 +35,6 @@ class HetznerAPI:
     def from_settings(cls, settings: HetznerSettings) -> Self:
         return cls(
             token=settings.api_token,
-            default_image=settings.default_image,
             location=settings.location,
             server_type=settings.server_type,
             timeout=settings.api_timeout,
@@ -81,9 +78,8 @@ class HetznerAPI:
             "labels": labels,
             "start_after_create": True,
             "public_net": {"enable_ipv4": True, "enable_ipv6": False},
+            "user_data": user_data,
         }
-        if user_data:
-            body["user_data"] = user_data
         response = await self._request("POST", "/servers", json=body)
         return str(response["server"]["id"])
 
@@ -160,10 +156,8 @@ class HetznerAPI:
 
     async def find_server_id_by_name(self, name: str) -> str | None:
         response = await self._request("GET", "/servers", params={"name": name})
-        servers = response["servers"]
-        if not servers:
-            return None
-        return str(servers[0]["id"])
+        if servers := response["servers"]:
+            return str(servers[0]["id"])
 
     async def delete_server(self, server_id: str) -> None:
         # A server that is already gone is deleted all the same.

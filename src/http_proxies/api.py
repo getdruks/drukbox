@@ -1,4 +1,3 @@
-import logging
 import uuid
 from typing import Annotated
 
@@ -8,8 +7,6 @@ from hosts.auth import ServiceAccountDep, require_auth
 from http_proxies import schemas
 from http_proxies.deps import get_http_proxy_service
 from http_proxies.service import HTTPProxyService
-
-logger = logging.getLogger(__name__)
 
 router = APIRouter(
     prefix="/http-proxies", tags=["http-proxies"], dependencies=[Depends(require_auth)]

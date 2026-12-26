@@ -191,12 +191,12 @@ class DockerAPI:
         self,
         image: str,
         *,
-        username: str | None = None,
-        password: str | None = None,
+        username: str,
+        password: str,
     ) -> None:
         # Credentials travel per call as an X-Registry-Auth header; the
         # global docker credential store is never touched.
-        auth = {"username": username, "password": password} if username and password else None
+        auth = {"username": username, "password": password}
         try:
             await self._get_client().images.push(image, auth=auth)
         except (aiodocker.DockerError, aiohttp.ClientError) as exc:

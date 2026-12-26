@@ -12,7 +12,7 @@ from .exceptions import ExoscaleProviderError
 from .settings import ExoscaleSettings
 
 
-class ExoscaleProvider(VMProvider):
+class ExoscaleProvider(VMProvider[ExoscaleSettings]):
     name: ClassVar[str] = "exoscale"
     diagnose_hint: ClassVar[str] = "check_exoscale_api_credentials_and_zone"
     supports_instance_type = True
@@ -40,14 +40,6 @@ class ExoscaleProvider(VMProvider):
             service_label=core.service_label,
         )
 
-    @property
-    def default_image(self) -> str:
-        return self.settings.default_image
-
-    @property
-    def bootstrap_ssh_timeout_seconds(self) -> float:
-        return self.settings.bootstrap_ssh_timeout_seconds
-
     async def create_vm(
         self,
         *,
@@ -65,7 +57,7 @@ class ExoscaleProvider(VMProvider):
         private_key, public_key = generate_ed25519_keypair()
         labels = {"managed-by": self._service_label, "drukbox-host-name": name}
         try:
-            await self.api.ensure_ssh_key(name=key_name, public_key=public_key, labels=labels)
+            await self.api.ensure_ssh_key(name=key_name, public_key=public_key)
         except ExoscaleProviderError as exc:
             raise ProviderTransportError(str(exc)) from exc
 
@@ -75,7 +67,7 @@ class ExoscaleProvider(VMProvider):
                 name=name,
                 image=image,
                 instance_type=instance_type,
-                disk_gb=disk_gb or self.settings.disk_gb,
+                disk_gb=disk_gb,
                 ssh_key_name=key_name,
                 user_data=user_data,
                 labels=labels,
@@ -90,7 +82,6 @@ class ExoscaleProvider(VMProvider):
             raise ProviderTransportError(str(exc)) from exc
 
         return VMCreateResult(
-            provider_id=instance_id,
             name=name,
             ssh_port=22,
             ssh_host=ssh_host,

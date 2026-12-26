@@ -12,7 +12,6 @@ class AwsSettings(BaseSettings):
         env_file_encoding="utf-8",
         env_prefix="AWS_",
         extra="ignore",
-        populate_by_name=True,
     )
 
     region: str = Field(description="AWS region for the EC2 client and instance launch.")

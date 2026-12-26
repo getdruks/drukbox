@@ -1,17 +1,11 @@
 from pydantic import Field
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import SettingsConfigDict
 
-from core.settings import get_secrets_dir
+from core.settings import ProviderSettings
 
 
-class BoatSettings(BaseSettings):
-    model_config = SettingsConfigDict(
-        env_file=".env",
-        env_prefix="BOAT_",
-        extra="ignore",
-        hide_input_in_errors=True,
-        secrets_dir=get_secrets_dir(),
-    )
+class BoatSettings(ProviderSettings):
+    model_config = SettingsConfigDict(env_prefix="BOAT_")
 
     api_token: str
     api_url: str = "https://boat.dev/api/v1"

@@ -19,6 +19,10 @@ def _to_tag_list(tags: dict[str, str]) -> list[dict[str, str]]:
     return [{"Key": k, "Value": v} for k, v in tags.items()]
 
 
+def _error_code(exc: ClientError | BotoCoreError) -> str | None:
+    return getattr(exc, "response", {}).get("Error", {}).get("Code")
+
+
 async def _find_sg_by_name(ec2: Any, *, name: str, vpc_id: str | None) -> str | None:
     filters = [{"Name": "group-name", "Values": [name]}]
     if vpc_id:
@@ -82,10 +86,7 @@ async def _reconcile_ssh_ingress(ec2: Any, sg_id: str, cidrs: tuple[str, ...]) -
                 IpPermissions=[_ssh_permission(to_add)],
             )
         except (ClientError, BotoCoreError) as exc:
-            if (
-                getattr(exc, "response", {}).get("Error", {}).get("Code")
-                != "InvalidPermission.Duplicate"
-            ):
+            if _error_code(exc) != "InvalidPermission.Duplicate":
                 raise AwsTransportError(f"AuthorizeSecurityGroupIngress failed: {exc}") from exc
 
     if to_revoke:
@@ -95,21 +96,17 @@ async def _reconcile_ssh_ingress(ec2: Any, sg_id: str, cidrs: tuple[str, ...]) -
                 IpPermissions=[_ssh_permission(to_revoke)],
             )
         except (ClientError, BotoCoreError) as exc:
-            if (
-                getattr(exc, "response", {}).get("Error", {}).get("Code")
-                != "InvalidPermission.NotFound"
-            ):
+            if _error_code(exc) != "InvalidPermission.NotFound":
                 raise AwsTransportError(f"RevokeSecurityGroupIngress failed: {exc}") from exc
 
 
 class AwsAPI:
-    def __init__(self, session: aioboto3.Session, *, region: str) -> None:
+    def __init__(self, session: aioboto3.Session) -> None:
         self._session: Any = session
-        self._region = region
 
     @classmethod
     def from_settings(cls, settings: AwsSettings) -> Self:
-        return cls(aioboto3.Session(region_name=settings.region), region=settings.region)
+        return cls(aioboto3.Session(region_name=settings.region))
 
     async def run_instance(
         self,
@@ -232,10 +229,7 @@ class AwsAPI:
             try:
                 await ec2.terminate_instances(InstanceIds=[instance_id])
             except (ClientError, BotoCoreError) as exc:
-                if (
-                    getattr(exc, "response", {}).get("Error", {}).get("Code")
-                    == "InvalidInstanceID.NotFound"
-                ):
+                if _error_code(exc) == "InvalidInstanceID.NotFound":
                     raise AwsVMNotFoundError(instance_id) from exc
                 raise AwsTransportError(f"TerminateInstances failed: {exc}") from exc
 
@@ -263,8 +257,7 @@ class AwsAPI:
             try:
                 await ec2.delete_key_pair(KeyName=key_name)
             except (ClientError, BotoCoreError) as exc:
-                code = getattr(exc, "response", {}).get("Error", {}).get("Code")
-                if code == "InvalidKeyPair.NotFound":
+                if _error_code(exc) == "InvalidKeyPair.NotFound":
                     return
                 logger.warning("delete_key_pair %s failed: %s", key_name, exc)
 
@@ -312,7 +305,7 @@ class AwsAPI:
     ) -> str:
         async with self._session.client("ec2") as ec2:
             sg_id = await _find_sg_by_name(ec2, name=name, vpc_id=vpc_id)
-            if sg_id is None:
+            if not sg_id:
                 create_kwargs: dict[str, Any] = {
                     "GroupName": name,
                     "Description": description,
@@ -326,15 +319,11 @@ class AwsAPI:
                     created = await ec2.create_security_group(**create_kwargs)
                     sg_id = str(created["GroupId"])
                 except (ClientError, BotoCoreError) as exc:
-                    # A concurrent first launch can create the group between our
-                    # describe and create; re-describe and continue. Same
-                    # idempotent treatment as duplicate ingress rules below.
-                    if (
-                        getattr(exc, "response", {}).get("Error", {}).get("Code")
-                        == "InvalidGroup.Duplicate"
-                    ):
+                    # A concurrent first launch can create the group between our describe
+                    # and create; re-describe and continue.
+                    if _error_code(exc) == "InvalidGroup.Duplicate":
                         sg_id = await _find_sg_by_name(ec2, name=name, vpc_id=vpc_id)
-                    if sg_id is None:
+                    if not sg_id:
                         raise AwsTransportError(f"CreateSecurityGroup failed: {exc}") from exc
             if ingress_cidrs:
                 await _reconcile_ssh_ingress(ec2, sg_id, ingress_cidrs)

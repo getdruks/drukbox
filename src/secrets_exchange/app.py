@@ -75,7 +75,6 @@ async def push_to_host(secrets: Secrets, host: Host) -> None:
 app = FastAPI(title="Drukbox secrets exchange", lifespan=lifespan)
 
 # deploy/proxy/swap.py reads these.
-UPSTREAM_HOST = "X-Upstream-Host"
 UPSTREAM_HEADER = "X-Upstream-Header"
 UPSTREAM_CREDENTIAL = "X-Upstream-Credential"
 
@@ -144,7 +143,6 @@ async def authorize(
     return Response(
         status_code=status.HTTP_200_OK,
         headers={
-            UPSTREAM_HOST: upstream.host,
             UPSTREAM_HEADER: upstream.auth_header,
             UPSTREAM_CREDENTIAL: upstream.credential(secret.value),
         },

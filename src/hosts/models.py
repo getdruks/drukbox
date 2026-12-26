@@ -56,11 +56,8 @@ class _UTCDateTime(TypeDecorator[datetime]):
 UTCDateTime = _UTCDateTime()
 
 _HOST_NAME_PREFIX = "sb-"
-# 48 bits of UUIDv7 entropy for a short readable name. UUIDv7's leading 48
-# bits are the millisecond timestamp — concurrent creates in the same ms
-# share an identical leading-hex prefix and collided on the unique index.
-# Slice from the trailing random segment (rand_b, bits 64..125) so names
-# are derived from actual entropy, not a clock reading.
+# 48 random bits from the tail of the UUIDv7. Its leading bits are a millisecond
+# timestamp, so they repeat between concurrent creates.
 _HOST_NAME_UID_CHARS = 12
 
 
@@ -141,16 +138,7 @@ class Host(Base):
     deleted_at: Mapped[datetime | None] = mapped_column(
         UTCDateTime, nullable=True, default=None, index=True
     )
-    # Non-persisted, transient per-instance attribute. provision() assigns
-    # the freshly-minted private key here so HostOut returns it exactly
-    # once at create time; a subsequent GET reads a row from disk where
-    # this attribute falls back to None. `__allow_unmapped__` above lets
-    # SQLAlchemy treat the plain annotation as a class attribute instead
-    # of a missing column.
     private_key: str | None = None
-
-    def __str__(self) -> str:
-        return f"{self.provider}:{self.name}"
 
     @hybrid_property
     def is_active(self) -> bool:

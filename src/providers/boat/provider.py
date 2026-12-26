@@ -20,7 +20,7 @@ from .exceptions import BoatCommandError, BoatError
 from .settings import BoatSettings
 
 
-class BoatProvider(VMProvider, TemplateCapability):
+class BoatProvider(VMProvider[BoatSettings], TemplateCapability):
     name: ClassVar[str] = "boat"
     diagnose_hint: ClassVar[str] = "check_boat_api_token_and_sandbox_permissions"
     supports_instance_type = True
@@ -35,14 +35,6 @@ class BoatProvider(VMProvider, TemplateCapability):
     def from_settings(cls) -> Self:
         settings = BoatSettings()  # pyright: ignore[reportCallIssue]
         return cls(BoatAPI(settings), settings, service_label=get_settings().service_label)
-
-    @property
-    def default_image(self) -> str:
-        return self.settings.default_image
-
-    @property
-    def bootstrap_ssh_timeout_seconds(self) -> float:
-        return self.settings.bootstrap_ssh_timeout_seconds
 
     async def create_vm(
         self,
@@ -85,7 +77,6 @@ class BoatProvider(VMProvider, TemplateCapability):
                 await self.api.delete_sandbox(sandbox_id)
             raise ProviderCommandError(f"Boat sandbox {sandbox_id} provisioning failed") from exc
         return VMCreateResult(
-            provider_id=sandbox_id,
             name=name,
             ssh_host=host,
             ssh_port=port,

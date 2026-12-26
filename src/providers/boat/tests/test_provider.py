@@ -58,7 +58,6 @@ def sandbox(respx_mock: respx.MockRouter) -> dict[str, respx.Route]:
 async def test_provision_uses_isolated_account_environment_and_direct_ssh(provider, sandbox):
     result = await provider.create_vm(name="host-1", image="default", env={"APP_MODE": "test"})
     assert result.name == "host-1"
-    assert result.provider_id == SANDBOX
     assert (result.ssh_host, result.ssh_port, result.ssh_username) == ("203.0.113.10", 22, "user")
     assert result.private_key.startswith("-----BEGIN OPENSSH PRIVATE KEY-----")
     create = sandbox["create"].calls.last.request

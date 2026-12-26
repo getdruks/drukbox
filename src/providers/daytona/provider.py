@@ -9,7 +9,7 @@ from .api import DaytonaAPI
 from .settings import DaytonaSettings
 
 
-class DaytonaProvider(VMProvider):
+class DaytonaProvider(VMProvider[DaytonaSettings]):
     name: ClassVar[str] = "daytona"
     diagnose_hint: ClassVar[str] = "check_daytona_snapshot_and_tailscale_settings"
     # The sandbox has no public SSH address.
@@ -24,14 +24,6 @@ class DaytonaProvider(VMProvider):
     def from_settings(cls) -> Self:
         settings = DaytonaSettings()  # pyright: ignore[reportCallIssue]
         return cls(DaytonaAPI(settings), settings, service_label=get_settings().service_label)
-
-    @property
-    def default_image(self) -> str:
-        return self.settings.default_image
-
-    @property
-    def bootstrap_ssh_timeout_seconds(self) -> float:
-        return self.settings.bootstrap_ssh_timeout_seconds
 
     async def create_vm(
         self,
@@ -50,7 +42,7 @@ class DaytonaProvider(VMProvider):
         await self.api.create_sandbox(name, image=image, label=self.service_label)
         sandbox = await self.api.wait_for_started(name)
         await self.api.bootstrap(sandbox, environment.get_cloud_init(setup_script or "", env))
-        return VMCreateResult(provider_id=sandbox["id"], name=name, ssh_username="root")
+        return VMCreateResult(name=name, ssh_username="root")
 
     async def delete_vm(self, name: str) -> None:
         await self.api.delete_sandbox(name, label=self.service_label)

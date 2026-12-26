@@ -3,8 +3,7 @@ import uuid
 from pydantic import BaseModel, Field, HttpUrl, field_validator
 
 # Proxy names become both an exe.dev CLI token and an integration identifier, so
-# they must start alphanumeric and stay within a conservative charset. Shared
-# with the {name} path parameters in api.py.
+# they must start alphanumeric and stay within a conservative charset.
 HTTP_PROXY_NAME_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9_.-]*$"
 
 

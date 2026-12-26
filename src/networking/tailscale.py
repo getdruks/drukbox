@@ -2,9 +2,7 @@ import asyncio
 import contextlib
 import logging
 import time
-from collections.abc import Mapping
-from dataclasses import dataclass, field
-from types import MappingProxyType
+from dataclasses import dataclass
 from typing import Any, Self
 
 import httpx
@@ -28,23 +26,6 @@ class NetworkTransportError(NetworkError):
 
 class DeviceDiscoveryTimeoutError(NetworkError):
     """Tailscale never reported the expected device within the timeout."""
-
-
-_EMPTY_ENV: Mapping[str, str] = MappingProxyType({})
-
-
-@dataclass(frozen=True)
-class JoinCredentials:
-    env: Mapping[str, str] = field(default_factory=lambda: _EMPTY_ENV)
-    device_ref: str | None = None
-
-
-@dataclass(frozen=True)
-class TailscaleAuthKey:
-    id: str
-    key: str
-    description: str
-    key_type: str
 
 
 @dataclass(frozen=True)
@@ -109,29 +90,19 @@ class TailscaleAPI:
         self._access_token_expires_at = now + expires_in - self.access_token_expiry_buffer_seconds
         return self._access_token
 
-    async def create_auth_key(
-        self,
-        *,
-        description: str,
-        tags: tuple[str, ...] = (),
-        expiry_seconds: int = 86400,
-        preauthorized: bool = True,
-        ephemeral: bool = False,
-        reusable: bool = False,
-    ) -> TailscaleAuthKey:
+    async def create_auth_key(self, *, description: str) -> str:
         access_token = await self.get_access_token()
-        auth_key_tags = tags or self.auth_key_tags
         payload = {
             "keyType": "auth",
             "description": description,
-            "expirySeconds": expiry_seconds,
+            "expirySeconds": 86400,
             "capabilities": {
                 "devices": {
                     "create": {
-                        "reusable": reusable,
-                        "ephemeral": ephemeral,
-                        "preauthorized": preauthorized,
-                        "tags": list(auth_key_tags),
+                        "reusable": False,
+                        "ephemeral": True,
+                        "preauthorized": True,
+                        "tags": list(self.auth_key_tags),
                     }
                 }
             },
@@ -145,12 +116,7 @@ class TailscaleAPI:
                 "Accept": "application/json",
             },
         )
-        return TailscaleAuthKey(
-            id=str(response["id"]),
-            key=str(response["key"]),
-            description=str(response["description"]),
-            key_type=str(response["keyType"]),
-        )
+        return str(response["key"])
 
     async def list_devices(self) -> list[TailscaleDevice]:
         access_token = await self.get_access_token()
@@ -174,22 +140,14 @@ class TailscaleAPI:
     async def delete_device(self, device_id: str) -> None:
         access_token = await self.get_access_token()
 
-        try:
-            response = await self._get_client().delete(
-                f"/api/v2/device/{device_id}",
-                headers={
-                    "Authorization": f"Bearer {access_token}",
-                    "Accept": "application/json",
-                },
-            )
-        except httpx.RequestError as exc:
-            raise NetworkTransportError(f"Tailscale API transport failed: {exc}") from exc
-
-        if response.status_code == 401:
-            raise NetworkAuthError("Tailscale API authentication failed")
-
-        if response.status_code == 403:
-            raise NetworkAuthError("Tailscale API request was rejected by access control")
+        response = await self._send(
+            "DELETE",
+            f"/api/v2/device/{device_id}",
+            headers={
+                "Authorization": f"Bearer {access_token}",
+                "Accept": "application/json",
+            },
+        )
 
         if response.status_code == 404:
             # Treat not-found as success: ephemeral devices auto-delete after
@@ -219,23 +177,14 @@ class TailscaleAPI:
         json: dict[str, object] | None = None,
         params: dict[str, str] | None = None,
     ) -> dict[str, object]:
-        try:
-            response = await self._get_client().request(
-                method,
-                path,
-                data=data,
-                json=json,
-                params=params,
-                headers=headers,
-            )
-        except httpx.RequestError as exc:
-            raise NetworkTransportError(f"Tailscale API transport failed: {exc}") from exc
-
-        if response.status_code == 401:
-            raise NetworkAuthError("Tailscale API authentication failed")
-
-        if response.status_code == 403:
-            raise NetworkAuthError("Tailscale API request was rejected by access control")
+        response = await self._send(
+            method,
+            path,
+            data=data,
+            json=json,
+            params=params,
+            headers=headers,
+        )
 
         try:
             response_data: dict[str, object] = response.json()
@@ -253,6 +202,20 @@ class TailscaleAPI:
                 f"Tailscale API request failed with status {response.status_code}: {detail}"
             )
         return response_data
+
+    async def _send(self, method: str, path: str, **kwargs: Any) -> httpx.Response:
+        try:
+            response = await self._get_client().request(method, path, **kwargs)
+        except httpx.RequestError as exc:
+            raise NetworkTransportError(f"Tailscale API transport failed: {exc}") from exc
+
+        if response.status_code == 401:
+            raise NetworkAuthError("Tailscale API authentication failed")
+
+        if response.status_code == 403:
+            raise NetworkAuthError("Tailscale API request was rejected by access control")
+
+        return response
 
     def _get_client(self) -> httpx.AsyncClient:
         if not self._client:
@@ -302,7 +265,9 @@ class _DeviceWaiter:
             except NetworkAuthError as exc:
                 # Auth failures don't heal on retry; fail every waiter now so a
                 # bad token surfaces as itself rather than a discovery timeout.
-                self._fail_waiters(exc)
+                for fut in self._waiters.values():
+                    if not fut.done():
+                        fut.set_exception(exc)
                 return
             except NetworkTransportError as exc:
                 # Transient transport/listing errors: log and retry within the
@@ -317,11 +282,6 @@ class _DeviceWaiter:
                     if fut and not fut.done():
                         fut.set_result(device.id)
             await asyncio.sleep(self._poll_interval)
-
-    def _fail_waiters(self, exc: Exception) -> None:
-        for fut in self._waiters.values():
-            if not fut.done():
-                fut.set_exception(exc)
 
     async def aclose(self) -> None:
         if self._task:
@@ -351,24 +311,14 @@ class Tailscale:
         if settings.tailnet:
             return cls(TailscaleAPI.from_settings(settings))
 
-    @property
-    def tailnet(self) -> str:
-        return self.api.tailnet
-
-    async def issue_join_credentials(self, *, host_name: str) -> JoinCredentials:
-        auth_key = await self.api.create_auth_key(
-            description=f"drukbox {host_name}", ephemeral=True
-        )
-        return JoinCredentials(
-            env=MappingProxyType(
-                {
-                    "TAILSCALE_AUTHKEY": auth_key.key,
-                    "TAILSCALE_HOSTNAME": host_name,
-                    # A node may only advertise tags that its key carries.
-                    "TAILSCALE_ADVERTISE_TAGS": ",".join(self.api.auth_key_tags),
-                }
-            )
-        )
+    async def issue_join_credentials(self, *, host_name: str) -> dict[str, str]:
+        auth_key = await self.api.create_auth_key(description=f"drukbox {host_name}")
+        return {
+            "TAILSCALE_AUTHKEY": auth_key,
+            "TAILSCALE_HOSTNAME": host_name,
+            # A node may only advertise tags that its key carries.
+            "TAILSCALE_ADVERTISE_TAGS": ",".join(self.api.auth_key_tags),
+        }
 
     async def release_device(self, device_ref: str) -> None:
         await self.api.delete_device(device_ref)
@@ -377,14 +327,14 @@ class Tailscale:
         return await self._waiter.wait_for(host_name, timeout)
 
     def build_ssh_host(self, name: str) -> str:
-        return f"{name}.{self.tailnet}"
+        return f"{name}.{self.api.tailnet}"
 
     async def diagnose(self) -> str:
         # list_devices does the work: OAuth exchange, tailnet path, and a
         # signed API call all on the same hop. If it succeeds, we can mint
         # keys and discover devices.
         devices = await self.api.list_devices()
-        return f"tailnet={self.tailnet} devices={len(devices)}"
+        return f"tailnet={self.api.tailnet} devices={len(devices)}"
 
     async def aclose(self) -> None:
         await self._waiter.aclose()

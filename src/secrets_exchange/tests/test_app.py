@@ -47,7 +47,6 @@ async def test_a_placeholder_is_exchanged_for_the_real_secret(edge) -> None:
     response = await edge.get("/authorize", headers=_headers(str(minted), "api.github.com"))
 
     assert response.status_code == 200
-    assert response.headers["X-Upstream-Host"] == "api.github.com"
     assert response.headers["X-Upstream-Header"] == "Authorization"
     assert response.headers["X-Upstream-Credential"] == "Bearer ghs_real"
 
@@ -62,7 +61,6 @@ async def test_the_git_host_of_github_gets_basic_with_the_token_as_the_password(
     response = await edge.get("/authorize", headers=_headers(str(minted), "github.com"))
 
     assert response.status_code == 200
-    assert response.headers["X-Upstream-Host"] == "github.com"
     assert response.headers["X-Upstream-Header"] == "Authorization"
     assert (
         response.headers["X-Upstream-Credential"]
@@ -108,7 +106,6 @@ async def test_a_custom_service_gets_its_own_header_shape(edge) -> None:
     response = await edge.get("/authorize", headers=_headers(str(minted), "api.acme.test"))
 
     assert response.status_code == 200
-    assert response.headers["X-Upstream-Host"] == "api.acme.test"
     assert response.headers["X-Upstream-Header"] == "x-api-key"
     assert response.headers["X-Upstream-Credential"] == "ak_live"
 

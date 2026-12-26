@@ -62,7 +62,6 @@ async def test_create_bootstraps_sandbox_on_the_tailnet(provider: E2BProvider):
     assert run.call_args.kwargs["user"] == "root"
     assert run.call_args.args[0].startswith("ip link set dummy0 up")
     assert "hello world" in run.call_args.args[0]
-    assert result.provider_id == "sandbox-1"
     assert result.ssh_username == "root"
     assert provider.max_lifetime == timedelta(hours=1)
 

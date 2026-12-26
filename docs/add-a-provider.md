@@ -19,9 +19,11 @@ src/providers/<name>/
 
 ## 2. Settings
 
-Define a `BaseSettings` subclass with `env_prefix="<NAME>_"`. Required
-fields stay bare so a misconfigured deployment fails loudly at
-construction. Standard knobs every provider carries:
+Define a `BaseSettings` subclass with `env_prefix="<NAME>_"`. When the
+provider holds a secret, subclass `core.settings.ProviderSettings`, which
+reads `/run/secrets` and keeps input values out of errors. Required fields
+stay bare so a misconfigured deployment fails loudly at construction.
+Standard knobs every provider carries:
 
 - `default_image` — used when the caller omits `image`
 - `bootstrap_ssh_timeout_seconds` — ssh-keyscan retry budget tuned to
@@ -38,14 +40,13 @@ is async.
 
 ## 4. Provider
 
-Subclass `providers.base.VMProvider` and implement:
+Subclass `providers.base.VMProvider[<Name>Settings]`, set `self.settings`, and
+implement:
 
 - `name: ClassVar[str]` — the registry key and `DEFAULT_HOST_PROVIDER`
   value
 - `diagnose_hint: ClassVar[str]` — remediation slug shown on a failed
   `/doctor` probe
-- `default_image` / `bootstrap_ssh_timeout_seconds` properties reading
-  from settings
 - `create_vm(...) -> VMCreateResult` — return the SSH coordinates;
   populate `private_key` only if the provider mints per-VM key
   material (it is returned once and never persisted)

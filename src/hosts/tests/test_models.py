@@ -11,10 +11,7 @@ from core.database import async_session_factory
 from hosts.exceptions import HostKeyScanError, ProviderUnavailableError, ProvisioningFailedError
 from hosts.models import Host, HostStatus
 from hosts.service import HostService, utc_now
-from networking.tailscale import (
-    DeviceDiscoveryTimeoutError,
-    JoinCredentials,
-)
+from networking.tailscale import DeviceDiscoveryTimeoutError
 from providers import exceptions as provider_exceptions
 from providers.base import VMCreateResult
 from providers.exceptions import ProviderAuthError
@@ -26,16 +23,13 @@ async def _patch_provision_happy_path(monkeypatch, *, ssh_port: int = 22) -> dic
     take the host all the way to ACTIVE. Returns the mocks for assertion."""
     mocks = {
         "issue_join_credentials": AsyncMock(
-            return_value=JoinCredentials(
-                env={
-                    "TAILSCALE_AUTHKEY": "tskey-secret",
-                    "TAILSCALE_ADVERTISE_TAGS": "tag:from-key",
-                }
-            ),
+            return_value={
+                "TAILSCALE_AUTHKEY": "tskey-secret",
+                "TAILSCALE_ADVERTISE_TAGS": "tag:from-key",
+            },
         ),
         "create_vm": AsyncMock(
             return_value=VMCreateResult(
-                provider_id="exe-runtime-1",
                 name="exe-runtime-1",
                 ssh_port=ssh_port,
                 ssh_username="exedev",
@@ -182,7 +176,6 @@ async def test_provision_threads_ssh_username_from_vm_result_onto_host(monkeypat
     # The provider knows which user the image runs as.
     mocks = await _patch_provision_happy_path(monkeypatch)
     mocks["create_vm"].return_value = VMCreateResult(
-        provider_id="exe-runtime-1",
         name="exe-runtime-1",
         ssh_port=22,
         ssh_username="exedev",
@@ -199,7 +192,6 @@ async def test_provision_threads_private_key_from_vm_result_onto_host(monkeypatc
     # response carries it.
     mocks = await _patch_provision_happy_path(monkeypatch)
     mocks["create_vm"].return_value = VMCreateResult(
-        provider_id="exe-runtime-1",
         name="exe-runtime-1",
         ssh_port=22,
         ssh_username="exedev",

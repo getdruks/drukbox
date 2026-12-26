@@ -12,8 +12,8 @@ from core.exceptions import ResourceNotFoundError
 from core.settings import Settings, get_settings
 from hosts.service import utc_now
 from providers.capabilities import TemplateCapability, resolve_capability
-from providers.exceptions import ProviderNotFoundError, UnknownProviderError
-from providers.registry import get_provider_names, get_vm_provider
+from providers.exceptions import ProviderNotFoundError
+from providers.registry import get_vm_provider
 from templates.exceptions import TemplateStateError
 from templates.models import Template, TemplateStatus
 
@@ -49,12 +49,6 @@ class TemplateService:
         setup_script: str,
         label: str,
     ) -> tuple[Template, bool]:
-        if provider:
-            registered = get_provider_names()
-            if provider not in registered:
-                available = ", ".join(sorted(registered))
-                raise UnknownProviderError(f"unknown provider {provider!r}; available: {available}")
-
         vm = get_vm_provider(provider)
         resolved_base_image = base_image or vm.default_image
         capability = resolve_capability(vm, TemplateCapability)

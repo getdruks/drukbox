@@ -73,10 +73,7 @@ async def get_template(template_id: uuid.UUID, service: TemplateServiceDep) -> T
 async def delete_template(template_id: uuid.UUID, service: TemplateServiceDep) -> Response:
     try:
         await service.delete(template_id)
-    except ProviderError as exc:
+    except (ProviderError, SQLAlchemyError) as exc:
         logger.exception("unexpected error deleting template")
-        raise TemplateTeardownError("template teardown could not be completed") from exc
-    except SQLAlchemyError as exc:
-        logger.exception("unexpected database error during template teardown")
         raise TemplateTeardownError("template teardown could not be completed") from exc
     return Response(status_code=status.HTTP_204_NO_CONTENT)

@@ -16,7 +16,7 @@ from providers.exe.exceptions import (
 from providers.exe.settings import ExeSettings
 
 
-class ExeProvider(VMProvider, TemplateCapability):
+class ExeProvider(VMProvider[ExeSettings], TemplateCapability):
     name: ClassVar[str] = "exe"
     diagnose_hint: ClassVar[str] = "check_exe_dev_api_token_and_url"
     supports_disk_gb = True
@@ -40,20 +40,13 @@ class ExeProvider(VMProvider, TemplateCapability):
     @classmethod
     def from_settings(cls) -> Self:
         core = get_settings()
+        settings = ExeSettings()  # pyright: ignore[reportCallIssue]
         return cls(
-            ExeAPI.from_settings(),
-            ExeSettings(),  # pyright: ignore[reportCallIssue]
+            ExeAPI.from_settings(settings),
+            settings,
             docker=DockerAPI(),
             service_label=core.service_label,
         )
-
-    @property
-    def default_image(self) -> str:
-        return self.settings.default_image
-
-    @property
-    def bootstrap_ssh_timeout_seconds(self) -> float:
-        return self.settings.bootstrap_ssh_timeout_seconds
 
     async def create_vm(
         self,
@@ -87,7 +80,6 @@ class ExeProvider(VMProvider, TemplateCapability):
             memory_gb=memory_gb,
         )
         return VMCreateResult(
-            provider_id=str(payload["vm_name"]),
             name=str(payload["vm_name"]),
             ssh_port=int(payload["ssh_port"]),
             # exe.dev's `new --json` payload uses `ssh_dest` for the

@@ -43,12 +43,25 @@ async def test_create_auth_key_posts_tailscale_key_payload(respx_mock):
     api = _api()
     auth_key = await api.create_auth_key(description="auto host")
 
-    assert auth_key.key == "tskey-secret"
+    assert auth_key == "tskey-secret"
     assert keys_route.called
     request_body = keys_route.calls.last.request.read()
     payload = json.loads(request_body)
-    assert payload["capabilities"]["devices"]["create"]["tags"] == ["tag:sandbox"]
-    assert payload["description"] == "auto host"
+    assert payload == {
+        "keyType": "auth",
+        "description": "auto host",
+        "expirySeconds": 86400,
+        "capabilities": {
+            "devices": {
+                "create": {
+                    "reusable": False,
+                    "ephemeral": True,
+                    "preauthorized": True,
+                    "tags": ["tag:sandbox"],
+                }
+            }
+        },
+    }
     assert keys_route.calls.last.request.headers["authorization"] == "Bearer access-token"
 
 
@@ -176,26 +189,18 @@ async def test_issue_join_credentials_returns_authkey_env() -> None:
     api = SimpleNamespace(
         tailnet="example.ts.net",
         auth_key_tags=("tag:druks-sandbox", "tag:other"),
-        create_auth_key=AsyncMock(
-            return_value=tailscale.TailscaleAuthKey(
-                id="key-id",
-                key="tskey-secret",
-                description="auto sb-1234",
-                key_type="auth",
-            ),
-        ),
+        create_auth_key=AsyncMock(return_value="tskey-secret"),
     )
     network = _make_tailscale(api)
 
     creds = await network.issue_join_credentials(host_name="sb-1234")
 
-    api.create_auth_key.assert_awaited_once_with(description="drukbox sb-1234", ephemeral=True)
-    assert creds.env == {
+    api.create_auth_key.assert_awaited_once_with(description="drukbox sb-1234")
+    assert creds == {
         "TAILSCALE_AUTHKEY": "tskey-secret",
         "TAILSCALE_HOSTNAME": "sb-1234",
         "TAILSCALE_ADVERTISE_TAGS": "tag:druks-sandbox,tag:other",
     }
-    assert not creds.device_ref
 
 
 async def test_release_device_delegates_to_api() -> None:

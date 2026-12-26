@@ -40,7 +40,7 @@ table inet drukbox_egress {
 
 
 class DockerProvider(
-    VMProvider, capabilities.TemplateCapability, capabilities.PublicEgressCapability
+    VMProvider[DockerSettings], capabilities.TemplateCapability, capabilities.PublicEgressCapability
 ):
     # Containers run a real sshd, published on DOCKER_SSH_HOST, so callers
     # get scp, sftp, and agent forwarding natively. The SSH gateway is for
@@ -67,14 +67,6 @@ class DockerProvider(
             DockerSettings(),  # pyright: ignore[reportCallIssue]
             service_label=core.service_label,
         )
-
-    @property
-    def default_image(self) -> str:
-        return self.settings.default_image
-
-    @property
-    def bootstrap_ssh_timeout_seconds(self) -> float:
-        return self.settings.bootstrap_ssh_timeout_seconds
 
     async def create_vm(
         self,
@@ -145,7 +137,6 @@ class DockerProvider(
             raise provider_exceptions.ProviderTransportError(str(exc)) from exc
 
         return VMCreateResult(
-            provider_id=name,
             name=name,
             ssh_port=ssh_port,
             ssh_host=str(self.settings.ssh_host),

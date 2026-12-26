@@ -69,7 +69,6 @@ def settings(monkeypatch: pytest.MonkeyPatch) -> Generator[Settings, None, None]
 def create_vm(monkeypatch: pytest.MonkeyPatch, stub_provider: StubVMProvider) -> AsyncMock:
     create_vm = AsyncMock(
         return_value=VMCreateResult(
-            provider_id="sb-x",
             name="sb-x",
             ssh_port=22,
             ssh_username="stub",
