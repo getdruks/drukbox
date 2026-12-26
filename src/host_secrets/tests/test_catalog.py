@@ -1,20 +1,20 @@
 import base64
 
-from host_secrets.catalog import CATALOG, Service, Upstream, service
+from host_secrets import catalog
 
 
 def test_catalog_starts_with_the_three_built_in_services() -> None:
-    assert set(CATALOG) == {"anthropic", "github", "openai"}
+    assert set(catalog.CATALOG) == {"anthropic", "github", "openai"}
 
 
-def test_every_entry_names_the_variable_a_client_reads_and_at_least_one_host() -> None:
-    for entry in CATALOG.values():
-        assert entry.auth_variable
-        assert entry.upstreams
+def test_openai_is_one_host_with_the_variable_its_clients_read() -> None:
+    assert catalog.CATALOG["openai"] == catalog.Service(
+        "OPENAI_API_KEY", (catalog.Upstream("api.openai.com"),)
+    )
 
 
 def test_github_is_one_service_with_the_api_uploads_and_git_hosts() -> None:
-    api, uploads, git = CATALOG["github"].upstreams
+    api, uploads, git = catalog.CATALOG["github"].upstreams
 
     assert (api.host, api.credential("ghs_x")) == ("api.github.com", "Bearer ghs_x")
     assert (uploads.host, uploads.credential("ghs_x")) == ("uploads.github.com", "Bearer ghs_x")
@@ -32,10 +32,10 @@ def test_a_custom_entry_names_one_host_with_its_own_header_shape() -> None:
         "value": "ak_live",
     }
 
-    assert service("acme", entry) == Service(
-        "ACME_TOKEN", (Upstream("api.acme.test", "x-api-key", ""),)
+    assert catalog.service("acme", entry) == catalog.Service(
+        "ACME_TOKEN", (catalog.Upstream("api.acme.test", "x-api-key", ""),)
     )
-    assert service("acme", entry).upstreams[0].credential("ak_live") == "ak_live"
+    assert catalog.service("acme", entry).upstreams[0].credential("ak_live") == "ak_live"
 
 
 def test_an_entry_for_github_com_is_the_github_service_under_any_name() -> None:
@@ -47,8 +47,4 @@ def test_an_entry_for_github_com_is_the_github_service_under_any_name() -> None:
         "value": "ghs_x",
     }
 
-    assert service("github_reviewer", entry) is CATALOG["github"]
-
-
-def test_a_built_in_entry_resolves_through_the_catalog() -> None:
-    assert service("github", {"value": "ghs_x"}) is CATALOG["github"]
+    assert catalog.service("github_reviewer", entry) is catalog.CATALOG["github"]

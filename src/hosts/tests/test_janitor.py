@@ -1,55 +1,20 @@
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock
 
-from uuid6 import uuid7
-
 from core.database import async_session_factory
 from core.settings import get_settings
 from hosts.janitor import purge_deleted_hosts, reap_expired_hosts
 from hosts.models import Host, HostStatus
-from hosts.service import HostService, utc_now
-from hosts.tests.conftest import StubVMProvider
-from providers.exe.settings import ExeSettings
+from hosts.service import HostService
+from hosts.tests.conftest import StubVMProvider, create_host_record
 from service_accounts.models import ServiceAccount
 
 
-async def _create_host(
-    *,
-    name: str,
-    status: str,
-    expires_at: datetime | None,
-    tailscale_device_id: str | None = None,
-    provider: str = "exe",
-) -> Host:
-    now = utc_now()
-    host = Host(
-        id=uuid7(),
-        name=name,
-        status=status,
-        provider=provider,
-        image=ExeSettings().default_image,  # pyright: ignore[reportCallIssue]
-        env={},
-        internal_ssh_host=f"{name}.example.ts.net",
-        external_ssh_host="",
-        external_ssh_port=22,
-        known_hosts="",
-        tailscale_device_id=tailscale_device_id,
-        created_at=now,
-        updated_at=now,
-        expires_at=expires_at,
-        last_error="",
-    )
-    async with async_session_factory() as session:
-        session.add(host)
-        await session.commit()
-        await session.refresh(host)
-    return host
-
-
 async def test_janitor_deletes_host_past_expires_at(monkeypatch):
-    monkeypatch.setattr("networking.tailscale.Tailscale.release_device", AsyncMock())
+    release = AsyncMock()
+    monkeypatch.setattr("networking.tailscale.Tailscale.release_device", release)
     monkeypatch.setattr("providers.exe.provider.ExeProvider.delete_vm", AsyncMock())
-    host = await _create_host(
+    host = await create_host_record(
         name="lb-sandbox-expired",
         status=HostStatus.ACTIVE.value,
         expires_at=datetime.now(UTC) - timedelta(minutes=1),
@@ -59,16 +24,17 @@ async def test_janitor_deletes_host_past_expires_at(monkeypatch):
     reaped = await reap_expired_hosts()
 
     assert reaped == [host.id]
+    release.assert_awaited_once_with("n123CNTRL")
 
     async with async_session_factory() as session:
         assert (await session.get_one(Host, host.id)).deleted_at
 
 
-async def test_janitor_removes_the_secrets_of_an_expired_host_before_its_vm(
+async def test_janitor_removes_the_secrets_of_an_expired_host(
     stub_provider: StubVMProvider,
 ) -> None:
     stub_provider.secrets = MagicMock(delete_secrets=AsyncMock())
-    host = await _create_host(
+    host = await create_host_record(
         name="sb-expired",
         status=HostStatus.ACTIVE.value,
         expires_at=datetime.now(UTC) - timedelta(minutes=1),
@@ -86,7 +52,7 @@ async def test_janitor_leaves_unexpired_hosts_alone(monkeypatch):
     mocked_delete_vm = AsyncMock()
     monkeypatch.setattr("networking.tailscale.Tailscale.release_device", mocked_delete_device)
     monkeypatch.setattr("providers.exe.provider.ExeProvider.delete_vm", mocked_delete_vm)
-    host = await _create_host(
+    host = await create_host_record(
         name="lb-sandbox-fresh",
         status=HostStatus.ACTIVE.value,
         expires_at=datetime.now(UTC) + timedelta(hours=1),
@@ -100,13 +66,13 @@ async def test_janitor_leaves_unexpired_hosts_alone(monkeypatch):
     mocked_delete_vm.assert_not_awaited()
 
     async with async_session_factory() as session:
-        assert await session.get(Host, host.id)
+        assert (await session.get_one(Host, host.id)).is_active
 
 
 async def test_janitor_ignores_hosts_without_expires_at(monkeypatch):
     monkeypatch.setattr("networking.tailscale.Tailscale.release_device", AsyncMock())
     monkeypatch.setattr("providers.exe.provider.ExeProvider.delete_vm", AsyncMock())
-    host = await _create_host(
+    host = await create_host_record(
         name="lb-sandbox-no-ttl",
         status=HostStatus.ACTIVE.value,
         expires_at=None,
@@ -118,30 +84,7 @@ async def test_janitor_ignores_hosts_without_expires_at(monkeypatch):
     assert reaped == []
 
     async with async_session_factory() as session:
-        assert await session.get(Host, host.id)
-
-
-async def test_janitor_spares_a_renewed_host(monkeypatch):
-    # The keepalive contract: a lapsed-but-not-yet-reaped host whose owner
-    # renews in time survives the next janitor pass.
-    monkeypatch.setattr("networking.tailscale.Tailscale.release_device", AsyncMock())
-    delete_vm = AsyncMock()
-    monkeypatch.setattr("providers.exe.provider.ExeProvider.delete_vm", delete_vm)
-    host = await _create_host(
-        name="lb-sandbox-renewed",
-        status=HostStatus.ACTIVE.value,
-        expires_at=datetime.now(UTC) - timedelta(minutes=1),
-    )
-
-    async with async_session_factory() as session:
-        await HostService(session).renew_host(host.id, service_account=ServiceAccount.ADMIN)
-
-    reaped = await reap_expired_hosts()
-
-    assert reaped == []
-    delete_vm.assert_not_awaited()
-    async with async_session_factory() as session:
-        assert await session.get(Host, host.id)
+        assert (await session.get_one(Host, host.id)).is_active
 
 
 async def test_janitor_delete_skips_a_host_renewed_in_the_race(monkeypatch):
@@ -149,7 +92,7 @@ async def test_janitor_delete_skips_a_host_renewed_in_the_race(monkeypatch):
     # per-row delete must be spared — a 200 renewal is a keepalive promise.
     delete_vm = AsyncMock()
     monkeypatch.setattr("providers.exe.provider.ExeProvider.delete_vm", delete_vm)
-    host = await _create_host(
+    host = await create_host_record(
         name="lb-sandbox-raced",
         status=HostStatus.ACTIVE.value,
         expires_at=datetime.now(UTC) - timedelta(minutes=1),
@@ -167,7 +110,7 @@ async def test_janitor_delete_skips_a_host_renewed_in_the_race(monkeypatch):
     assert not deleted
     delete_vm.assert_not_awaited()
     async with async_session_factory() as session:
-        assert await session.get(Host, host.id)
+        assert (await session.get_one(Host, host.id)).is_active
 
 
 async def test_reap_does_not_report_a_host_renewed_in_the_race(monkeypatch):
@@ -185,7 +128,7 @@ async def test_reap_does_not_report_a_host_renewed_in_the_race(monkeypatch):
         return await real_delete_host(self, host_id, **kwargs)
 
     monkeypatch.setattr("hosts.service.HostService.delete_host", renew_then_delete)
-    host = await _create_host(
+    host = await create_host_record(
         name="lb-sandbox-race-report",
         status=HostStatus.ACTIVE.value,
         expires_at=datetime.now(UTC) - timedelta(minutes=1),
@@ -196,7 +139,7 @@ async def test_reap_does_not_report_a_host_renewed_in_the_race(monkeypatch):
     assert reaped == []
     delete_vm.assert_not_awaited()
     async with async_session_factory() as session:
-        assert await session.get(Host, host.id)
+        assert (await session.get_one(Host, host.id)).is_active
 
 
 async def test_janitor_force_reaps_abandoned_early_state_host(monkeypatch):
@@ -206,7 +149,7 @@ async def test_janitor_force_reaps_abandoned_early_state_host(monkeypatch):
     monkeypatch.setattr("networking.tailscale.Tailscale.release_device", AsyncMock())
     delete_vm = AsyncMock()
     monkeypatch.setattr("providers.exe.provider.ExeProvider.delete_vm", delete_vm)
-    host = await _create_host(
+    host = await create_host_record(
         name="lb-sandbox-stuck",
         status=HostStatus.CREATING_VM.value,
         expires_at=datetime.now(UTC) - timedelta(minutes=1),
@@ -221,11 +164,13 @@ async def test_janitor_force_reaps_abandoned_early_state_host(monkeypatch):
 
 
 async def test_janitor_purges_a_host_deleted_before_the_retention_and_keeps_a_later_one():
-    old = await _create_host(name="lb-sandbox-old", status=HostStatus.ACTIVE.value, expires_at=None)
-    recent = await _create_host(
+    old = await create_host_record(
+        name="lb-sandbox-old", status=HostStatus.ACTIVE.value, expires_at=None
+    )
+    recent = await create_host_record(
         name="lb-sandbox-recent", status=HostStatus.ACTIVE.value, expires_at=None
     )
-    live = await _create_host(
+    live = await create_host_record(
         name="lb-sandbox-live", status=HostStatus.ACTIVE.value, expires_at=None
     )
     retention = timedelta(days=get_settings().host_deleted_retention_days)

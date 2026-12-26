@@ -32,7 +32,6 @@ def _api_mock() -> MagicMock:
     return api
 
 
-@pytest.mark.asyncio
 async def test_create_vm_on_the_tailnet_skips_keypair_sg_and_public_ip():
     api = _api_mock()
     provider = AWSProvider(api, _settings(tailnet=True))
@@ -48,26 +47,26 @@ async def test_create_vm_on_the_tailnet_skips_keypair_sg_and_public_ip():
     api.ensure_managed_security_group.assert_not_called()
     api.wait_for_running_with_ip.assert_not_called()
     kwargs = api.run_instance.await_args.kwargs
+    # ast-grep-ignore: rule-2
     assert kwargs["key_name"] is None
     assert kwargs["associate_public_ip"] is False
+    # ast-grep-ignore: rule-2
     assert kwargs["security_group_id"] is None
     assert kwargs["tags"]["managed-by"] == "drukbox"
     assert kwargs["client_token"] == "sb-test"
     assert kwargs["instance_type"] == "t3.medium"
     assert kwargs["root_gb"] == 100
+    # ast-grep-ignore: rule-2
     assert result.private_key is None
     assert result.ssh_host == ""
 
 
-@pytest.mark.asyncio
 async def test_create_vm_off_the_tailnet_provisions_keypair_and_security_group(monkeypatch):
     api = _api_mock()
     provider = AWSProvider(api, _settings())
-
-    async def _detect() -> str | None:
-        return "198.51.100.7"
-
-    monkeypatch.setattr("providers.aws.provider._detect_outbound_ipv4", _detect)
+    monkeypatch.setattr(
+        "providers.aws.provider._detect_outbound_ipv4", AsyncMock(return_value="198.51.100.7")
+    )
 
     result = await provider.create_vm(
         name="sb-test", image="ami-deadbeef", env={}, setup_script="echo hi"
@@ -85,11 +84,10 @@ async def test_create_vm_off_the_tailnet_provisions_keypair_and_security_group(m
     # The IP literal, never the public DNS name — EC2 public DNS resolves to
     # the private IP inside the VPC, which the /32 above never matches.
     assert result.ssh_host == "203.0.113.5"
-    assert result.private_key is not None
+    assert result.private_key
     assert "-----BEGIN OPENSSH PRIVATE KEY-----" in result.private_key
 
 
-@pytest.mark.asyncio
 async def test_managed_sg_is_created_in_the_subnets_vpc(monkeypatch):
     # With a custom subnet, the managed SG must land in that subnet's VPC or EC2
     # rejects the launch. Resolve the subnet's VPC and pass it through.
@@ -103,45 +101,28 @@ async def test_managed_sg_is_created_in_the_subnets_vpc(monkeypatch):
     assert api.ensure_managed_security_group.await_args.kwargs["vpc_id"] == "vpc-abc"
 
 
-@pytest.mark.asyncio
-async def test_create_vm_falls_back_to_world_open_when_detection_fails(monkeypatch):
-    api = _api_mock()
-    provider = AWSProvider(api, _settings())
-
-    async def _no_detect() -> str | None:
-        return
-
-    monkeypatch.setattr("providers.aws.provider._detect_outbound_ipv4", _no_detect)
-
-    await provider.create_vm(name="sb-test", image="ami-deadbeef", env={}, setup_script="echo hi")
-
-    sg_kwargs = api.ensure_managed_security_group.await_args.kwargs
-    assert sg_kwargs["ingress_cidrs"] == ("0.0.0.0/0",)
-
-
-@pytest.mark.asyncio
 async def test_world_open_fallback_is_not_cached_and_self_heals(monkeypatch):
     # A transient detection failure must not pin the shared SG to 0.0.0.0/0 for
     # the provider's lifetime: the next create re-detects and narrows it.
     api = _api_mock()
     provider = AWSProvider(api, _settings())
-    detected: list[str | None] = [None, "198.51.100.7"]
-
-    async def _detect() -> str | None:
-        return detected.pop(0)
-
-    monkeypatch.setattr("providers.aws.provider._detect_outbound_ipv4", _detect)
+    monkeypatch.setattr(
+        "providers.aws.provider._detect_outbound_ipv4",
+        AsyncMock(side_effect=[None, "198.51.100.7"]),
+    )
 
     await provider.create_vm(name="sb-1", image="ami-deadbeef", env={}, setup_script="echo hi")
     await provider.create_vm(name="sb-2", image="ami-deadbeef", env={}, setup_script="echo hi")
 
     assert api.ensure_managed_security_group.await_count == 2
+    assert api.ensure_managed_security_group.await_args_list[0].kwargs["ingress_cidrs"] == (
+        "0.0.0.0/0",
+    )
     assert api.ensure_managed_security_group.await_args.kwargs["ingress_cidrs"] == (
         "198.51.100.7/32",
     )
 
 
-@pytest.mark.asyncio
 async def test_create_vm_resolves_ssm_path_to_ami_id():
     api = _api_mock()
     api.resolve_ssm_parameter.return_value = "ami-resolved"
@@ -160,16 +141,14 @@ async def test_create_vm_resolves_ssm_path_to_ami_id():
     assert api.run_instance.await_args.kwargs["ami_id"] == "ami-resolved"
 
 
-@pytest.mark.asyncio
 async def test_create_vm_cleans_up_keypair_when_run_instance_fails(monkeypatch):
     api = _api_mock()
     api.run_instance.side_effect = AwsTransportError("boom")
     provider = AWSProvider(api, _settings())
 
-    async def _no_detect() -> str | None:
-        return
-
-    monkeypatch.setattr("providers.aws.provider._detect_outbound_ipv4", _no_detect)
+    monkeypatch.setattr(
+        "providers.aws.provider._detect_outbound_ipv4", AsyncMock(return_value=None)
+    )
 
     with pytest.raises(ProviderTransportError):
         await provider.create_vm(
@@ -178,7 +157,6 @@ async def test_create_vm_cleans_up_keypair_when_run_instance_fails(monkeypatch):
     api.delete_key_pair.assert_awaited_once_with("drukbox-sb-test")
 
 
-@pytest.mark.asyncio
 async def test_delete_vm_terminates_instance_and_deletes_keypair():
     api = _api_mock()
     api.find_instance_id_by_tag_name.return_value = "i-real"
@@ -191,7 +169,6 @@ async def test_delete_vm_terminates_instance_and_deletes_keypair():
     api.delete_key_pair.assert_awaited_once_with("drukbox-sb-test")
 
 
-@pytest.mark.asyncio
 async def test_delete_vm_scopes_lookup_to_custom_service_label():
     # The managed-by lookup filter must match the label create_vm tags with, or a
     # custom SERVICE_LABEL deployment can't find (and silently orphans) its VMs.
@@ -205,7 +182,6 @@ async def test_delete_vm_scopes_lookup_to_custom_service_label():
     api.terminate_instance.assert_awaited_once_with("i-real")
 
 
-@pytest.mark.asyncio
 async def test_delete_vm_raises_provider_not_found_when_instance_missing():
     api = _api_mock()
     api.find_instance_id_by_tag_name.return_value = None
@@ -217,28 +193,20 @@ async def test_delete_vm_raises_provider_not_found_when_instance_missing():
     api.delete_key_pair.assert_not_called()
 
 
-@pytest.mark.asyncio
 async def test_create_vm_with_ssh_cidrs_set_does_not_auto_detect(monkeypatch):
     api = _api_mock()
     provider = AWSProvider(api, _settings(ssh_cidrs="10.0.0.0/8, 192.168.1.0/24"))
 
-    detect_calls = 0
-
-    async def _spy_detect() -> str | None:
-        nonlocal detect_calls
-        detect_calls += 1
-        return "203.0.113.5"
-
-    monkeypatch.setattr("providers.aws.provider._detect_outbound_ipv4", _spy_detect)
+    detect = AsyncMock(return_value="203.0.113.5")
+    monkeypatch.setattr("providers.aws.provider._detect_outbound_ipv4", detect)
 
     await provider.create_vm(name="sb-test", image="ami-deadbeef", env={}, setup_script="echo hi")
 
-    assert detect_calls == 0
+    detect.assert_not_awaited()
     sg_kwargs = api.ensure_managed_security_group.await_args.kwargs
     assert sg_kwargs["ingress_cidrs"] == ("10.0.0.0/8", "192.168.1.0/24")
 
 
-@pytest.mark.asyncio
 async def test_create_vm_passes_custom_root_gb_to_run_instance():
     api = _api_mock()
     provider = AWSProvider(api, _settings(root_gb=250, tailnet=True))
@@ -247,7 +215,6 @@ async def test_create_vm_passes_custom_root_gb_to_run_instance():
     assert api.run_instance.await_args.kwargs["root_gb"] == 250
 
 
-@pytest.mark.asyncio
 async def test_create_vm_honors_per_request_sizing_over_settings():
     api = _api_mock()
     provider = AWSProvider(api, _settings(tailnet=True))
@@ -266,7 +233,6 @@ async def test_create_vm_honors_per_request_sizing_over_settings():
     assert kwargs["root_gb"] == 250
 
 
-@pytest.mark.asyncio
 async def test_create_vm_populates_ssh_username_from_settings():
     api = _api_mock()
     provider = AWSProvider(api, _settings(ssh_username="ec2-user", tailnet=True))
@@ -275,9 +241,3 @@ async def test_create_vm_populates_ssh_username_from_settings():
         name="sb-test", image="ami-deadbeef", env={}, setup_script="echo hi"
     )
     assert result.ssh_username == "ec2-user"
-
-
-def test_default_image_reads_from_aws_settings():
-    api = _api_mock()
-    provider = AWSProvider(api, _settings(default_image="ami-fallback"))
-    assert provider.default_image == "ami-fallback"

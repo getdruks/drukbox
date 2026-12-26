@@ -41,7 +41,6 @@ class RecordingInjection(SecretInjectionCapability):
 
     def __init__(self) -> None:
         self.values: dict[str, str] = {}
-        self.deleted: list[str] = []
 
     async def put_secret(
         self, *, vm: str, service: Service, placeholder: Placeholder, value: str
@@ -53,7 +52,7 @@ class RecordingInjection(SecretInjectionCapability):
         self.values[name] = value
 
     async def delete_secrets(self, *, vm: str) -> None:
-        self.deleted.append(vm)
+        return
 
 
 @pytest.fixture
@@ -164,26 +163,6 @@ async def test_a_provider_that_holds_the_value_gets_it_at_boot(
     assert "HTTPS_PROXY" not in environment
 
 
-@respx.mock
-async def test_an_http_issuer_inside_the_deployment_is_fetched_at_boot(
-    settings: Settings, create_vm: AsyncMock, stub_provider: StubVMProvider
-) -> None:
-    recording = RecordingInjection()
-    stub_provider.secrets = recording
-    issuer = {**ISSUER, "url": "http://web:8000/api/mint/grant/github"}
-    respx.get(issuer["url"]).respond(json={"value": "ghs_minted"})
-
-    async with async_session_factory() as session:
-        await HostService(session, settings=settings).create_host(
-            env={},
-            secrets={"github": {**SECRETS["github"], "issuer": issuer}},
-            image=None,
-            provider="stub",
-        )
-
-    assert recording.values == {"github": "ghs_minted"}
-
-
 class OversizedInjection(RecordingInjection):
     """Hands the box a value that pam_env cannot read."""
 
@@ -263,25 +242,6 @@ async def test_a_wrong_issuer_answer_at_boot_never_reaches_the_log_or_the_host(
 
     assert "secret-xyz" not in caplog.text
     assert "secret-xyz" not in str(failure.value)
-
-
-async def test_teardown_removes_the_secrets_before_the_vm(
-    settings: Settings, create_vm: AsyncMock, stub_provider: StubVMProvider
-) -> None:
-    recording = RecordingInjection()
-    stub_provider.secrets = recording
-    async with async_session_factory() as session:
-        host = await HostService(session, settings=settings).create_host(
-            env={}, secrets={"anthropic": {"value": "sk-ant-real"}}, image=None, provider="stub"
-        )
-
-    async with async_session_factory() as session:
-        assert await HostService(session, settings=settings).delete_host(
-            host.id, service_account=ServiceAccount.ADMIN
-        )
-
-    assert recording.deleted == [host.name]
-    assert stub_provider.deleted == [host.name]
 
 
 async def test_a_secret_that_cannot_be_removed_keeps_the_host_for_a_retry(

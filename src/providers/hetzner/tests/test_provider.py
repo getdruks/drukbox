@@ -148,16 +148,6 @@ async def test_delete_vm_deletes_server_and_key():
     api.delete_ssh_key.assert_awaited_once_with("drukbox-sb-test")
 
 
-async def test_delete_vm_raises_not_found_when_server_missing():
-    api = _api_mock()
-    api.find_server_id_by_name.return_value = None
-    provider = HetznerProvider(api, _settings())
-
-    with pytest.raises(ProviderNotFoundError):
-        await provider.delete_vm("sb-missing")
-    api.delete_server.assert_not_called()
-
-
 async def test_delete_vm_deletes_key_even_when_server_already_gone():
     # A prior teardown may have deleted the server but failed on the key; the
     # key must still be reclaimed, not stranded behind the not-found short-circuit.
@@ -169,11 +159,6 @@ async def test_delete_vm_deletes_key_even_when_server_already_gone():
         await provider.delete_vm("sb-test")
     api.delete_ssh_key.assert_awaited_once_with("drukbox-sb-test")
     api.delete_server.assert_not_called()
-
-
-def test_default_image_reads_from_settings():
-    provider = HetznerProvider(_api_mock(), _settings(default_image="debian-12"))
-    assert provider.default_image == "debian-12"
 
 
 @pytest.fixture

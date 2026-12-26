@@ -9,8 +9,6 @@ import respx
 
 from networking import tailscale
 
-# --- TailscaleAPI (raw HTTP) -------------------------------------------------
-
 
 def _api() -> tailscale.TailscaleAPI:
     return tailscale.TailscaleAPI(
@@ -22,7 +20,6 @@ def _api() -> tailscale.TailscaleAPI:
     )
 
 
-@pytest.mark.asyncio
 @respx.mock(base_url="https://api.tailscale.com")
 async def test_create_auth_key_posts_tailscale_key_payload(respx_mock):
     respx_mock.post("/api/v2/oauth/token").mock(
@@ -65,7 +62,6 @@ async def test_create_auth_key_posts_tailscale_key_payload(respx_mock):
     assert keys_route.calls.last.request.headers["authorization"] == "Bearer access-token"
 
 
-@pytest.mark.asyncio
 @respx.mock(base_url="https://api.tailscale.com")
 async def test_get_access_token_reuses_cached_token(respx_mock):
     token_route = respx_mock.post("/api/v2/oauth/token").mock(
@@ -79,14 +75,14 @@ async def test_get_access_token_reuses_cached_token(respx_mock):
     assert token_route.call_count == 1
 
 
-@pytest.mark.asyncio
+@pytest.mark.parametrize("status_code", [200, 204])
 @respx.mock(base_url="https://api.tailscale.com")
-async def test_delete_device_uses_device_endpoint(respx_mock):
+async def test_delete_device_uses_device_endpoint(respx_mock, status_code):
     respx_mock.post("/api/v2/oauth/token").mock(
         return_value=httpx.Response(200, json={"access_token": "access-token", "expires_in": 3600}),
     )
     delete_route = respx_mock.delete("/api/v2/device/n123CNTRL").mock(
-        return_value=httpx.Response(200),
+        return_value=httpx.Response(status_code),
     )
 
     api = _api()
@@ -96,23 +92,6 @@ async def test_delete_device_uses_device_endpoint(respx_mock):
     assert delete_route.calls.last.request.headers["authorization"] == "Bearer access-token"
 
 
-@pytest.mark.asyncio
-@respx.mock(base_url="https://api.tailscale.com")
-async def test_delete_device_accepts_empty_success_response(respx_mock):
-    respx_mock.post("/api/v2/oauth/token").mock(
-        return_value=httpx.Response(200, json={"access_token": "access-token", "expires_in": 3600}),
-    )
-    delete_route = respx_mock.delete("/api/v2/device/n123CNTRL").mock(
-        return_value=httpx.Response(204),
-    )
-
-    api = _api()
-    await api.delete_device("n123CNTRL")
-
-    assert delete_route.called
-
-
-@pytest.mark.asyncio
 @respx.mock(base_url="https://api.tailscale.com")
 async def test_delete_device_treats_404_as_success(respx_mock):
     # Ephemeral devices auto-delete, retries are legitimate, and operator
@@ -133,7 +112,6 @@ async def test_delete_device_treats_404_as_success(respx_mock):
     assert delete_route.called
 
 
-@pytest.mark.asyncio
 @respx.mock(base_url="https://api.tailscale.com")
 async def test_request_maps_tailscale_auth_error(respx_mock):
     respx_mock.post("/path").mock(
@@ -145,7 +123,6 @@ async def test_request_maps_tailscale_auth_error(respx_mock):
         await api._request("POST", "/path", headers={})
 
 
-@pytest.mark.asyncio
 @respx.mock(base_url="https://api.tailscale.com")
 async def test_request_maps_json_error_without_message(respx_mock):
     # The OAuth token endpoint returns {"error": ...} instead of {"message": ...};
@@ -159,7 +136,6 @@ async def test_request_maps_json_error_without_message(respx_mock):
         await api._request("POST", "/path", headers={})
 
 
-@pytest.mark.asyncio
 @respx.mock(base_url="https://api.tailscale.com")
 async def test_request_rejects_non_json_response(respx_mock):
     respx_mock.post("/path").mock(
@@ -169,9 +145,6 @@ async def test_request_rejects_non_json_response(respx_mock):
     api = _api()
     with pytest.raises(tailscale.NetworkTransportError, match="non-JSON"):
         await api._request("POST", "/path", headers={})
-
-
-# --- Tailscale (high level) --------------------------------------------------
 
 
 def _make_tailscale(api: object) -> tailscale.Tailscale:
@@ -236,10 +209,6 @@ def test_from_settings_constructs_with_tailscale_api() -> None:
     assert network.api.auth_key_tags == ("tag:sandbox",)
 
 
-# --- list_devices ------------------------------------------------------------
-
-
-@pytest.mark.asyncio
 @respx.mock(base_url="https://api.tailscale.com")
 async def test_list_devices_returns_hostname_and_node_id(respx_mock):
     respx_mock.post("/api/v2/oauth/token").mock(
@@ -264,9 +233,6 @@ async def test_list_devices_returns_hostname_and_node_id(respx_mock):
         tailscale.TailscaleDevice(id="n111AAA", hostname="sb-aaa"),
         tailscale.TailscaleDevice(id="n222BBB", hostname="sb-bbb"),
     ]
-
-
-# --- Tailscale.wait_for_device -----------------------------------------------
 
 
 async def test_wait_for_device_returns_device_id_when_hostname_matches() -> None:
@@ -362,10 +328,7 @@ async def test_wait_for_device_fails_fast_on_auth_error() -> None:
 
 
 async def test_wait_for_device_shares_listing_across_concurrent_waiters() -> None:
-    # The whole point of `_DeviceWaiter`: four provisions waiting in parallel
-    # should be served by a SINGLE `list_devices()` call per poll cycle, not
-    # one per waiter. If this regresses we lose the burst-load reduction that
-    # motivated the refactor.
+    # Four concurrent waiters share one list_devices() call per poll cycle.
     api = SimpleNamespace(
         tailnet="example.ts.net",
         aclose=AsyncMock(),
@@ -389,6 +352,4 @@ async def test_wait_for_device_shares_listing_across_concurrent_waiters() -> Non
     await network.aclose()
 
     assert results == ["n1", "n2", "n3", "n4"]
-    # All four waiters were served by one listing — the shared poller's whole
-    # purpose.
     api.list_devices.assert_awaited_once()

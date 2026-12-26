@@ -9,7 +9,6 @@ import pytest
 from fastapi import FastAPI
 from sqlalchemy import event, func, select
 from sqlalchemy.exc import IntegrityError
-from uuid6 import uuid7
 
 from api.app import lifespan
 from core.database import async_session_factory
@@ -20,9 +19,9 @@ from providers.exceptions import ProviderNotFoundError, ProviderTransportError
 from templates.exceptions import TemplateStateError
 from templates.models import Template, TemplateStatus
 from templates.service import TemplateService
+from templates.tests.conftest import SETUP_SCRIPT, create_template_record
 
 AUTH_HEADERS = {"Authorization": "Bearer service-token"}
-SETUP_SCRIPT = "apt-get update && apt-get install -y nodejs"
 
 
 async def test_create_template_returns_building_then_becomes_available(client, template_provider):
@@ -424,34 +423,3 @@ async def test_create_template_rejects_blank_script(client, template_provider):
     assert response.status_code == 422
     assert response.json()["detail"][0]["loc"] == ["body", "setup_script"]
     assert template_provider.built == []
-
-
-async def create_template_record(
-    *,
-    provider: str,
-    status: str,
-    created_at: datetime | None = None,
-    base_image: str = "stub:base",
-    label: str = "",
-    image: str = "",
-) -> Template:
-    now = created_at or datetime.now(UTC)
-    template = Template(
-        id=uuid7(),
-        provider=provider,
-        base_image=base_image,
-        base_image_ref="stub@sha256:" + "a" * 64,
-        setup_script_hash=hashlib.sha256(SETUP_SCRIPT.encode()).hexdigest(),
-        setup_script=SETUP_SCRIPT,
-        label=label,
-        image=image,
-        status=status,
-        last_error="",
-        created_at=now,
-        updated_at=now,
-    )
-    async with async_session_factory() as session:
-        session.add(template)
-        await session.commit()
-        await session.refresh(template)
-    return template

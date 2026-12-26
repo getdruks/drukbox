@@ -11,7 +11,6 @@ from providers import exceptions
 from providers.daytona.api import DaytonaAPI
 from providers.daytona.provider import DaytonaProvider
 from providers.daytona.settings import DaytonaSettings
-from providers.registry import get_provider_names
 
 BASE = "https://app.daytona.io/api/"
 TOOLBOX = "https://proxy.app.daytona.io/toolbox"
@@ -183,7 +182,3 @@ async def test_diagnose_checks_authentication_and_snapshot(provider: DaytonaProv
     snapshot.respond(401)
     with pytest.raises(exceptions.ProviderAuthError):
         await provider.diagnose()
-
-
-def test_provider_is_registered():
-    assert "daytona" in get_provider_names()

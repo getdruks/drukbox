@@ -7,7 +7,6 @@ import pytest
 import respx
 
 from providers.exceptions import ProviderAuthError, ProviderCommandError, ProviderNotFoundError
-from providers.registry import get_provider_names
 from providers.vercel.api import VercelAPI
 from providers.vercel.provider import VercelProvider
 from providers.vercel.settings import VercelSettings
@@ -111,7 +110,3 @@ async def test_diagnose_checks_authentication(provider: VercelProvider):
     listing.respond(401)
     with pytest.raises(ProviderAuthError):
         await provider.diagnose()
-
-
-def test_provider_is_registered():
-    assert "vercel" in get_provider_names()

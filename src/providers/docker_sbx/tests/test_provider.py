@@ -36,7 +36,6 @@ def _api_mock() -> MagicMock:
 
 def _docker_mock() -> MagicMock:
     docker = MagicMock()
-    docker.build_image = MagicMock()
     docker.remove_image = AsyncMock()
     docker.save_image = AsyncMock()
     return docker
@@ -51,7 +50,6 @@ def _provider(
     return DockerSbxProvider(api, settings, docker=docker or _docker_mock())
 
 
-@pytest.mark.asyncio
 async def test_create_vm_takes_the_size_of_the_request_over_the_settings(tmp_path):
     api = _api_mock()
     provider = _provider(api, _settings(tmp_path, cpus=4, memory="8g"))
@@ -64,7 +62,6 @@ async def test_create_vm_takes_the_size_of_the_request_over_the_settings(tmp_pat
     assert (create_kwargs["cpus"], create_kwargs["memory"]) == (8, "16g")
 
 
-@pytest.mark.asyncio
 async def test_create_vm_creates_a_sized_sandbox_and_returns_key_material(tmp_path):
     api = _api_mock()
     provider = _provider(api, _settings(tmp_path, cpus=4, memory="8g"))
@@ -89,7 +86,6 @@ async def test_create_vm_creates_a_sized_sandbox_and_returns_key_material(tmp_pa
     assert result.public_key.startswith("ssh-ed25519 ")
 
 
-@pytest.mark.asyncio
 async def test_create_vm_bootstrap_installs_the_public_key_and_caller_env(tmp_path):
     api = _api_mock()
     provider = _provider(api, _settings(tmp_path))
@@ -104,7 +100,6 @@ async def test_create_vm_bootstrap_installs_the_public_key_and_caller_env(tmp_pa
     assert "/etc/environment" in script
 
 
-@pytest.mark.asyncio
 async def test_create_vm_installs_the_key_for_the_configured_ssh_user(tmp_path):
     api = _api_mock()
     provider = _provider(api, _settings(tmp_path, ssh_username="dev"))
@@ -117,7 +112,6 @@ async def test_create_vm_installs_the_key_for_the_configured_ssh_user(tmp_path):
     assert result.ssh_username == "dev"
 
 
-@pytest.mark.asyncio
 async def test_create_vm_rejects_env_values_that_would_forge_environment_entries(tmp_path):
     api = _api_mock()
     provider = _provider(api, _settings(tmp_path))
@@ -128,15 +122,12 @@ async def test_create_vm_rejects_env_values_that_would_forge_environment_entries
     assert not (tmp_path / "sb-test").exists()
 
 
-@pytest.mark.asyncio
 async def test_create_vm_cleans_up_when_the_sandbox_cannot_be_created(tmp_path):
     api = _api_mock()
     api.create_sandbox.side_effect = DockerSbxTransportError("daemon unavailable")
     provider = _provider(api, _settings(tmp_path))
 
-    value = tmp_path / "secrets" / "sb-test" / "anthropic"
-    value.parent.mkdir(parents=True)
-    value.write_text("sk-ant-real")
+    _, value = _sandbox_files(tmp_path)
 
     with pytest.raises(ProviderTransportError):
         await provider.create_vm(name="sb-test", image="img", env={})
@@ -146,7 +137,6 @@ async def test_create_vm_cleans_up_when_the_sandbox_cannot_be_created(tmp_path):
     assert not value.parent.exists()
 
 
-@pytest.mark.asyncio
 async def test_create_vm_translates_an_unwritable_workspace_root(tmp_path):
     api = _api_mock()
     # A file where the root should be fails like a missing bind mount.
@@ -159,7 +149,6 @@ async def test_create_vm_translates_an_unwritable_workspace_root(tmp_path):
     api.create_sandbox.assert_not_called()
 
 
-@pytest.mark.asyncio
 async def test_create_vm_tears_down_after_a_failed_bootstrap_and_keeps_the_first_error(tmp_path):
     api = _api_mock()
     api.run_bootstrap.side_effect = DockerSbxTransportError("exec failed")
@@ -190,7 +179,6 @@ def test_the_value_files_live_beside_the_workspaces(tmp_path):
     assert injection.secrets_root == provider.secrets_root == tmp_path / "secrets"
 
 
-@pytest.mark.asyncio
 async def test_delete_vm_removes_the_sandbox_its_workspace_and_its_value_files(tmp_path):
     api = _api_mock()
     workspace, value = _sandbox_files(tmp_path)
@@ -203,7 +191,6 @@ async def test_delete_vm_removes_the_sandbox_its_workspace_and_its_value_files(t
     assert not value.parent.exists()
 
 
-@pytest.mark.asyncio
 async def test_delete_vm_drops_the_files_of_a_sandbox_that_never_existed(tmp_path):
     api = _api_mock()
     api.remove_sandbox.side_effect = DockerSbxNotFoundError("sandbox 'sb-test' not found")
@@ -216,7 +203,6 @@ async def test_delete_vm_drops_the_files_of_a_sandbox_that_never_existed(tmp_pat
     assert not value.parent.exists()
 
 
-@pytest.mark.asyncio
 async def test_delete_vm_keeps_the_files_when_teardown_fails(tmp_path):
     # The sandbox still runs on its workspace.
     api = _api_mock()
@@ -230,7 +216,6 @@ async def test_delete_vm_keeps_the_files_when_teardown_fails(tmp_path):
     assert value.is_file()
 
 
-@pytest.mark.asyncio
 async def test_get_sleeping_vms_names_the_stopped_sandboxes(tmp_path):
     api = _api_mock()
     api.sandboxes.return_value = [
@@ -241,7 +226,6 @@ async def test_get_sleeping_vms_names_the_stopped_sandboxes(tmp_path):
     assert await _provider(api, _settings(tmp_path)).get_sleeping_vms() == {"sb-idle"}
 
 
-@pytest.mark.asyncio
 async def test_get_sleeping_vms_refuses_a_listing_without_a_status(tmp_path):
     api = _api_mock()
     api.sandboxes.return_value = [{"name": "sb-idle", "state": "stopped"}]
@@ -250,7 +234,6 @@ async def test_get_sleeping_vms_refuses_a_listing_without_a_status(tmp_path):
         await _provider(api, _settings(tmp_path)).get_sleeping_vms()
 
 
-@pytest.mark.asyncio
 async def test_build_template_image_moves_the_built_image_into_sbx(tmp_path):
     api = _api_mock()
     docker = _docker_mock()
@@ -269,7 +252,7 @@ async def test_build_template_image_moves_the_built_image_into_sbx(tmp_path):
     saved, archive = docker.save_image.await_args.args
     assert saved == image
     api.load_template.assert_awaited_once_with(archive)
-    assert not archive.exists()
+    assert not archive.parent.exists()
     docker.remove_image.assert_awaited_once_with(image)
     assert [call.args[0] for call in record_step.await_args_list] == [
         "running setup script",
@@ -278,7 +261,6 @@ async def test_build_template_image_moves_the_built_image_into_sbx(tmp_path):
     ]
 
 
-@pytest.mark.asyncio
 async def test_build_template_image_translates_a_failed_load(tmp_path):
     api = _api_mock()
     api.load_template.side_effect = DockerSbxTransportError("sandboxd unavailable")
@@ -293,7 +275,6 @@ async def test_build_template_image_translates_a_failed_load(tmp_path):
         )
 
 
-@pytest.mark.asyncio
 async def test_delete_template_image_removes_the_sbx_template(tmp_path):
     api = _api_mock()
     provider = _provider(api, _settings(tmp_path))
@@ -303,7 +284,6 @@ async def test_delete_template_image_removes_the_sbx_template(tmp_path):
     api.remove_template.assert_awaited_once_with("drukbox-template:123456789abc")
 
 
-@pytest.mark.asyncio
 async def test_delete_template_image_translates_a_missing_template(tmp_path):
     api = _api_mock()
     api.remove_template.side_effect = DockerSbxNotFoundError('no image "drukbox-template:missing"')
@@ -313,7 +293,6 @@ async def test_delete_template_image_translates_a_missing_template(tmp_path):
         await provider.delete_template_image("drukbox-template:missing")
 
 
-@pytest.mark.asyncio
 async def test_open_gateway_tunnel_translates_an_unknown_local_login_name(tmp_path, monkeypatch):
     def unknown_uid():
         raise KeyError("getpwuid(): uid not found: 1000")

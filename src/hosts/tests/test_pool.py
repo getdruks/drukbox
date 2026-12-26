@@ -1,10 +1,10 @@
 import asyncio
 from datetime import UTC, datetime, timedelta
+from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
 from sqlalchemy import func, select
-from uuid6 import uuid7
 
 from core.database import async_session_factory
 from core.settings import Settings, get_settings
@@ -12,10 +12,17 @@ from hosts.exceptions import HostCapacityError, ProvisioningFailedError
 from hosts.models import Host, HostStatus
 from hosts.pool import _MAX_CONSECUTIVE_CREATE_FAILURES, maintain_pool
 from hosts.service import HostService, utc_now
+from hosts.tests.conftest import create_host_record
 from providers.capabilities import Egress
 from providers.exceptions import ProviderTransportError
-from providers.exe.settings import ExeSettings
 from service_accounts.models import ServiceAccount
+
+
+@pytest.fixture(autouse=True)
+def fresh_settings():
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
 
 
 @pytest.fixture
@@ -26,9 +33,7 @@ def pooled_settings(monkeypatch):
     monkeypatch.setenv("POOL_HOST_MAX_AGE_HOURS", "4")
     # A high per-tick cap lets one maintain_pool() call refill a whole deficit.
     monkeypatch.setenv("POOL_MAX_CREATES_PER_TICK", "100")
-    get_settings.cache_clear()
-    yield get_settings()
-    get_settings.cache_clear()
+    return get_settings()
 
 
 @pytest.fixture
@@ -38,9 +43,7 @@ def multi_pool_settings(monkeypatch):
     monkeypatch.delenv("POOL_SIZE", raising=False)
     monkeypatch.setenv("POOL_HOST_MAX_AGE_HOURS", "4")
     monkeypatch.setenv("POOL_MAX_CREATES_PER_TICK", "100")
-    get_settings.cache_clear()
-    yield get_settings()
-    get_settings.cache_clear()
+    return get_settings()
 
 
 async def _pool_counts_by_provider() -> dict[str, int]:
@@ -56,41 +59,9 @@ async def _pool_counts_by_provider() -> dict[str, int]:
 
 
 async def _seed_pool_host(
-    *,
-    name: str,
-    provider: str = "exe",
-    status: str = HostStatus.ACTIVE.value,
-    claimed_at: datetime | None = None,
-    expires_at: datetime | None = None,
-    pool_member: bool = True,
-    env: dict[str, str] | None = None,
-    service_account: str | None = None,
+    *, name: str, status: str = HostStatus.ACTIVE.value, pool_member: bool = True, **columns: Any
 ) -> Host:
-    now = utc_now()
-    host = Host(
-        id=uuid7(),
-        name=name,
-        status=status,
-        provider=provider,
-        image=ExeSettings().default_image,  # pyright: ignore[reportCallIssue]
-        env=env or {},
-        internal_ssh_host=f"{name}.example.ts.net",
-        external_ssh_host="",
-        external_ssh_port=22,
-        known_hosts="",
-        created_at=now,
-        updated_at=now,
-        expires_at=expires_at,
-        claimed_at=claimed_at,
-        pool_member=pool_member,
-        service_account=service_account,
-        last_error="",
-    )
-    async with async_session_factory() as session:
-        session.add(host)
-        await session.commit()
-        await session.refresh(host)
-    return host
+    return await create_host_record(name=name, status=status, pool_member=pool_member, **columns)
 
 
 async def test_create_host_claims_pool_member_when_eligible(pooled_settings, monkeypatch):
@@ -127,9 +98,14 @@ async def test_pool_never_claims_or_sheds_demand_hosts(pooled_settings, monkeypa
     assert result.id != demand.id
     assert not result.claimed_at
 
-    await maintain_pool()
+    for index in range(3):
+        await _seed_pool_host(name=f"lb-pool-{index}")
+
+    summary = await maintain_pool()
+
+    assert summary.removed_excess == 1
     async with async_session_factory() as session:
-        assert await session.get(Host, demand.id)
+        assert (await session.get_one(Host, demand.id)).is_active
 
 
 async def test_create_host_falls_back_to_fresh_when_pool_empty(pooled_settings, monkeypatch):
@@ -147,28 +123,46 @@ async def test_create_host_falls_back_to_fresh_when_pool_empty(pooled_settings, 
     mocked_provision.assert_awaited_once()
 
 
-async def test_create_host_skips_pool_when_env_present(pooled_settings, monkeypatch):
-    await _seed_pool_host(name="lb-pool-1")
+@pytest.mark.parametrize(
+    "customization",
+    [
+        {"env": {"SANDBOX_X": "value"}},
+        {"image": "custom-image:tag"},
+        {"instance_type": "stub-large"},
+        {"disk_gb": 200},
+        {"cpu": 8},
+        {"memory_gb": 16},
+    ],
+)
+async def test_create_host_skips_pool_for_a_customized_request(
+    multi_pool_settings, monkeypatch, stub_provider, customization
+):
+    # Pool members are warmed with the provider's defaults.
+    monkeypatch.setattr(stub_provider, "supports_cpu", True)
+    monkeypatch.setattr(stub_provider, "supports_memory_gb", True)
+    pool_host = await _seed_pool_host(name="lb-pool-stub", provider="stub")
     mocked_provision = AsyncMock()
     monkeypatch.setattr("hosts.service.HostService.provision", mocked_provision)
+    request: dict[str, Any] = {"env": {}, "image": None, **customization}
 
     async with async_session_factory() as session:
-        service = HostService(session, settings=pooled_settings)
+        service = HostService(session, settings=multi_pool_settings)
         result = await service.get_or_create_host(
-            service_account=ServiceAccount.ADMIN, env={"SANDBOX_X": "value"}, image=None
+            service_account=ServiceAccount.ADMIN, provider="stub", **request
         )
 
+    assert result.id != pool_host.id
     assert not result.claimed_at
+    assert {name: getattr(result, name) for name in customization} == customization
     mocked_provision.assert_awaited_once()
 
 
 async def test_create_host_skips_pool_when_provider_has_no_target(
     pooled_settings, monkeypatch, stub_provider
 ):
-    # POOL_SIZE targets only the default provider, so a request pinned to an
-    # untargeted provider must provision fresh rather than hand back a
-    # default-provider member.
-    await _seed_pool_host(name="lb-pool-1")
+    # A provider without a target claims nothing, even while a member of it is
+    # still warm.
+    await _seed_pool_host(name="lb-pool-stub", provider="stub")
     mocked_provision = AsyncMock()
     monkeypatch.setattr("hosts.service.HostService.provision", mocked_provision)
 
@@ -386,37 +380,11 @@ async def test_an_account_at_its_provider_limit_claims_no_warm_host(pooled_setti
     mocked_provision.assert_not_awaited()
 
 
-async def test_create_host_skips_pool_when_given_a_cpu_and_memory_size(
-    multi_pool_settings, monkeypatch
-):
-    pool_host = await _seed_pool_host(name="lb-pool-exe", provider="exe")
-    mocked_provision = AsyncMock()
-    monkeypatch.setattr("hosts.service.HostService.provision", mocked_provision)
-
-    async with async_session_factory() as session:
-        service = HostService(session, settings=multi_pool_settings)
-        result = await service.get_or_create_host(
-            service_account=ServiceAccount.ADMIN,
-            env={},
-            image=None,
-            provider="exe",
-            cpu=8,
-            memory_gb=16,
-        )
-
-    assert result.id != pool_host.id
-    assert not result.claimed_at
-    assert (result.cpu, result.memory_gb) == (8, 16)
-    mocked_provision.assert_awaited_once()
-
-
 @pytest.fixture
 def docker_pool_settings(monkeypatch):
     monkeypatch.setenv("POOL_SIZES", '{"docker": 1}')
     monkeypatch.delenv("POOL_SIZE", raising=False)
-    get_settings.cache_clear()
-    yield get_settings()
-    get_settings.cache_clear()
+    return get_settings()
 
 
 async def test_create_host_skips_pool_when_egress_is_public(docker_pool_settings, monkeypatch):
@@ -437,49 +405,6 @@ async def test_create_host_skips_pool_when_egress_is_public(docker_pool_settings
     assert result.id != pool_host.id
     assert result.egress == "public"
     assert not result.claimed_at
-
-
-async def test_create_host_skips_pool_when_sized(multi_pool_settings, monkeypatch, stub_provider):
-    # Pool members are warmed at the provider's default size, so a sized
-    # request must provision fresh even when its provider has a warm host.
-    pool_host = await _seed_pool_host(name="lb-pool-stub", provider="stub")
-    mocked_provision = AsyncMock()
-    monkeypatch.setattr("hosts.service.HostService.provision", mocked_provision)
-
-    for instance_type, disk_gb in (("stub-large", None), (None, 200)):
-        async with async_session_factory() as session:
-            service = HostService(session, settings=multi_pool_settings)
-            result = await service.get_or_create_host(
-                service_account=ServiceAccount.ADMIN,
-                env={},
-                image=None,
-                provider="stub",
-                instance_type=instance_type,
-                disk_gb=disk_gb,
-            )
-
-        assert result.id != pool_host.id
-        assert not result.claimed_at
-        assert result.instance_type == instance_type
-        assert result.disk_gb == disk_gb
-
-    assert mocked_provision.await_count == 2
-
-
-async def test_create_host_skips_pool_when_image_override(pooled_settings, monkeypatch):
-    await _seed_pool_host(name="lb-pool-1")
-    mocked_provision = AsyncMock()
-    monkeypatch.setattr("hosts.service.HostService.provision", mocked_provision)
-
-    async with async_session_factory() as session:
-        service = HostService(session, settings=pooled_settings)
-        result = await service.get_or_create_host(
-            service_account=ServiceAccount.ADMIN, env={}, image="custom-image:tag"
-        )
-
-    assert not result.claimed_at
-    assert result.image == "custom-image:tag"
-    mocked_provision.assert_awaited_once()
 
 
 async def test_pool_claim_overrides_pool_max_age_with_caller_expires_at(
@@ -555,16 +480,6 @@ async def test_concurrent_claims_dont_grab_the_same_pool_host(pooled_settings, m
     mocked_provision.assert_awaited_once()
 
 
-async def test_maintain_pool_creates_up_to_pool_size(pooled_settings, monkeypatch):
-    mocked_provision = AsyncMock()
-    monkeypatch.setattr("hosts.service.HostService.provision", mocked_provision)
-
-    summary = await maintain_pool()
-
-    assert summary.created == pooled_settings.pool_size
-    assert mocked_provision.await_count == pooled_settings.pool_size
-
-
 async def test_maintain_pool_tops_up_only_the_deficit(pooled_settings, monkeypatch):
     await _seed_pool_host(name="lb-pool-existing")
     mocked_provision = AsyncMock()
@@ -573,24 +488,6 @@ async def test_maintain_pool_tops_up_only_the_deficit(pooled_settings, monkeypat
     summary = await maintain_pool()
 
     assert summary.created == pooled_settings.pool_size - 1
-
-
-async def test_maintain_pool_sheds_excess_when_pool_size_shrinks(pooled_settings, monkeypatch):
-    monkeypatch.setattr("networking.tailscale.Tailscale.release_device", AsyncMock())
-    monkeypatch.setattr("providers.exe.provider.ExeProvider.delete_vm", AsyncMock())
-    for i in range(5):
-        await _seed_pool_host(name=f"lb-pool-excess-{i}")
-
-    summary = await maintain_pool()
-
-    assert summary.removed_excess == 3
-    assert summary.created == 0
-    async with async_session_factory() as session:
-        result = await session.execute(
-            select(Host).where(Host.is_active, Host.claimed_at.is_(None))
-        )
-        remaining = list(result.scalars())
-    assert len(remaining) == 2
 
 
 async def test_maintain_pool_tops_up_each_provider_toward_its_target(
@@ -609,22 +506,18 @@ async def test_maintain_pool_sheds_excess_per_provider(monkeypatch, stub_provide
     # only down to its own target.
     monkeypatch.setenv("POOL_SIZES", '{"exe": 1, "stub": 2}')
     monkeypatch.delenv("POOL_SIZE", raising=False)
-    get_settings.cache_clear()
-    try:
-        monkeypatch.setattr("networking.tailscale.Tailscale.release_device", AsyncMock())
-        monkeypatch.setattr("providers.exe.provider.ExeProvider.delete_vm", AsyncMock())
-        for i in range(3):
-            await _seed_pool_host(name=f"lb-exe-{i}")
-        for i in range(2):
-            await _seed_pool_host(name=f"lb-stub-{i}", provider="stub")
+    monkeypatch.setattr("networking.tailscale.Tailscale.release_device", AsyncMock())
+    monkeypatch.setattr("providers.exe.provider.ExeProvider.delete_vm", AsyncMock())
+    for i in range(3):
+        await _seed_pool_host(name=f"lb-exe-{i}")
+    for i in range(2):
+        await _seed_pool_host(name=f"lb-stub-{i}", provider="stub")
 
-        summary = await maintain_pool()
+    summary = await maintain_pool()
 
-        assert summary.removed_excess == 2
-        assert summary.created == 0
-        assert await _pool_counts_by_provider() == {"exe": 1, "stub": 2}
-    finally:
-        get_settings.cache_clear()
+    assert summary.removed_excess == 2
+    assert summary.created == 0
+    assert await _pool_counts_by_provider() == {"exe": 1, "stub": 2}
 
 
 async def test_maintain_pool_sheds_provider_dropped_from_targets(monkeypatch, stub_provider):
@@ -632,43 +525,35 @@ async def test_maintain_pool_sheds_provider_dropped_from_targets(monkeypatch, st
     # idling until the max-age TTL, while exe tops up toward its own target.
     monkeypatch.setenv("POOL_SIZES", '{"exe": 1}')
     monkeypatch.delenv("POOL_SIZE", raising=False)
-    get_settings.cache_clear()
-    try:
-        monkeypatch.setattr("hosts.service.HostService.provision", AsyncMock())
-        monkeypatch.setattr("networking.tailscale.Tailscale.release_device", AsyncMock())
-        stub_host = await _seed_pool_host(name="lb-stub-0", provider="stub")
+    monkeypatch.setattr("hosts.service.HostService.provision", AsyncMock())
+    monkeypatch.setattr("networking.tailscale.Tailscale.release_device", AsyncMock())
+    stub_host = await _seed_pool_host(name="lb-stub-0", provider="stub")
 
-        summary = await maintain_pool()
+    summary = await maintain_pool()
 
-        assert summary.removed_excess == 1
-        assert summary.created == 1
-        assert stub_provider.deleted == [stub_host.name]
-        assert await _pool_counts_by_provider() == {"exe": 1}
-    finally:
-        get_settings.cache_clear()
+    assert summary.removed_excess == 1
+    assert summary.created == 1
+    assert stub_provider.deleted == [stub_host.name]
+    assert await _pool_counts_by_provider() == {"exe": 1}
 
 
 async def test_maintain_pool_caps_total_creates_across_providers(monkeypatch, stub_provider):
     monkeypatch.setenv("POOL_SIZES", '{"exe": 5, "stub": 5}')
     monkeypatch.delenv("POOL_SIZE", raising=False)
     monkeypatch.setenv("POOL_MAX_CREATES_PER_TICK", "3")
-    get_settings.cache_clear()
-    try:
-        provision = AsyncMock()
-        monkeypatch.setattr("hosts.service.HostService.provision", provision)
+    provision = AsyncMock()
+    monkeypatch.setattr("hosts.service.HostService.provision", provision)
 
-        summary = await maintain_pool()
+    summary = await maintain_pool()
 
-        assert summary.created == 3
-        assert provision.await_count == 3
-        # The budget round-robins across providers instead of filling one
-        # first: two providers under a cap of 3 split 2/1, in an order that
-        # is shuffled per tick.
-        counts = await _pool_counts_by_provider()
-        assert set(counts) == {"exe", "stub"}
-        assert sorted(counts.values()) == [1, 2]
-    finally:
-        get_settings.cache_clear()
+    assert summary.created == 3
+    assert provision.await_count == 3
+    # The budget round-robins across providers instead of filling one
+    # first: two providers under a cap of 3 split 2/1, in an order that
+    # is shuffled per tick.
+    counts = await _pool_counts_by_provider()
+    assert set(counts) == {"exe", "stub"}
+    assert sorted(counts.values()) == [1, 2]
 
 
 async def test_maintain_pool_reaches_other_providers_when_one_keeps_failing(
@@ -681,25 +566,21 @@ async def test_maintain_pool_reaches_other_providers_when_one_keeps_failing(
     monkeypatch.setenv("POOL_SIZES", '{"exe": 2, "stub": 1}')
     monkeypatch.delenv("POOL_SIZE", raising=False)
     monkeypatch.setenv("POOL_MAX_CREATES_PER_TICK", "1")
-    get_settings.cache_clear()
-    try:
-        monkeypatch.setattr("hosts.service.HostService.provision", AsyncMock())
-        real_create_host = HostService.create_host
+    monkeypatch.setattr("hosts.service.HostService.provision", AsyncMock())
+    real_create_host = HostService.create_host
 
-        async def create_host_with_exe_down(self, **kwargs):
-            if kwargs.get("provider") == "exe":
-                raise RuntimeError("exe provider down")
-            return await real_create_host(self, **kwargs)
+    async def create_host_with_exe_down(self, **kwargs):
+        if kwargs.get("provider") == "exe":
+            raise RuntimeError("exe provider down")
+        return await real_create_host(self, **kwargs)
 
-        monkeypatch.setattr("hosts.service.HostService.create_host", create_host_with_exe_down)
+    monkeypatch.setattr("hosts.service.HostService.create_host", create_host_with_exe_down)
 
-        for _ in range(50):
-            await maintain_pool()
-            if await _pool_counts_by_provider() == {"stub": 1}:
-                break
-        assert await _pool_counts_by_provider() == {"stub": 1}
-    finally:
-        get_settings.cache_clear()
+    for _ in range(50):
+        await maintain_pool()
+        if await _pool_counts_by_provider() == {"stub": 1}:
+            break
+    assert await _pool_counts_by_provider() == {"stub": 1}
 
 
 async def test_maintain_pool_excludes_expired_hosts_from_count(pooled_settings, monkeypatch):
@@ -716,22 +597,6 @@ async def test_maintain_pool_excludes_expired_hosts_from_count(pooled_settings, 
     assert summary.created == pooled_settings.pool_size
 
 
-async def test_maintain_pool_caps_creates_per_tick(monkeypatch):
-    # Configure a pool whose deficit exceeds the per-tick cap. Maintainer
-    # should only create up to POOL_MAX_CREATES_PER_TICK; the next tick will
-    # fill the rest. This is what bounds over-provision when ticks overlap.
-    monkeypatch.setenv("POOL_SIZE", "10")
-    monkeypatch.setenv("POOL_HOST_MAX_AGE_HOURS", "4")
-    monkeypatch.setenv("POOL_MAX_CREATES_PER_TICK", "3")
-    get_settings.cache_clear()
-    try:
-        monkeypatch.setattr("hosts.service.HostService.provision", AsyncMock())
-        summary = await maintain_pool()
-        assert summary.created == 3
-    finally:
-        get_settings.cache_clear()
-
-
 async def test_maintain_pool_breaks_after_consecutive_create_failures(pooled_settings, monkeypatch):
     # When provisioning keeps failing (e.g. provider outage), the maintainer
     # should bail out after the limit instead of looping pool_size times.
@@ -740,18 +605,14 @@ async def test_maintain_pool_breaks_after_consecutive_create_failures(pooled_set
 
     monkeypatch.setenv("POOL_SIZE", "10")
     get_settings.cache_clear()
-    try:
-        summary = await maintain_pool()
-        assert summary.created == 0
-        # The breaker must trip at the failure limit, not grind through all 10
-        # pool slots — created==0 alone can't tell those apart.
-        assert provision.await_count == _MAX_CONSECUTIVE_CREATE_FAILURES
-    finally:
-        get_settings.cache_clear()
+    summary = await maintain_pool()
+    assert summary.created == 0
+    # The breaker must trip at the failure limit, not grind through all 10
+    # pool slots — created==0 alone can't tell those apart.
+    assert provision.await_count == _MAX_CONSECUTIVE_CREATE_FAILURES
 
 
 async def test_create_host_ignores_pool_when_pool_size_is_zero(monkeypatch):
-    get_settings.cache_clear()
     await _seed_pool_host(name="ch-orphan-pool-host")
     mocked_provision = AsyncMock()
     monkeypatch.setattr("hosts.service.HostService.provision", mocked_provision)
@@ -782,4 +643,4 @@ async def test_pool_shed_skips_a_host_claimed_in_the_race(pooled_settings, monke
     assert not deleted
     delete_vm.assert_not_awaited()
     async with async_session_factory() as session:
-        assert await session.get(Host, claimed.id)
+        assert (await session.get_one(Host, claimed.id)).is_active

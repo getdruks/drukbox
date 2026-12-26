@@ -4,7 +4,6 @@ from collections.abc import AsyncIterator
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from pydantic import SecretStr
 
 from core.settings import get_settings
 from providers import setup_script
@@ -66,11 +65,8 @@ def test_derive_image_name_leads_the_tag_with_the_label(label: str, purpose: str
 
 
 async def test_build_derived_image_publishes_to_the_template_repository(
-    monkeypatch: pytest.MonkeyPatch,
+    registry_access: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(get_settings(), "registry_host", "ghcr.io")
-    monkeypatch.setattr(get_settings(), "registry_username", "bot")
-    monkeypatch.setattr(get_settings(), "registry_password", SecretStr("secret"))
     monkeypatch.setattr(get_settings(), "template_repository", "acme/templates")
     monkeypatch.setattr(setup_script, "SETUP_OUTPUT_INTERVAL_SECONDS", 0)
     docker = MagicMock(push_image=AsyncMock())

@@ -1,10 +1,14 @@
-from collections.abc import Iterator
+from typing import Any
 
 import pytest
 
+from core.database import async_session_factory
+from hosts.models import Host
+from hosts.service import utc_now
 from providers import registry as registry_module
 from providers.base import VMCreateResult, VMProvider
 from providers.capabilities import Egress
+from providers.exe.settings import ExeSettings
 
 
 class StubVMProvider(VMProvider):
@@ -56,15 +60,25 @@ class StubVMProvider(VMProvider):
 
 
 @pytest.fixture
-def stub_provider() -> Iterator[StubVMProvider]:
-    factories = dict(registry_module._factories)
-    instances = dict(registry_module._instances)
+def stub_provider(monkeypatch: pytest.MonkeyPatch) -> StubVMProvider:
     stub = StubVMProvider()
-    registry_module._factories["stub"] = lambda: stub
-    try:
-        yield stub
-    finally:
-        registry_module._factories.clear()
-        registry_module._factories.update(factories)
-        registry_module._instances.clear()
-        registry_module._instances.update(instances)
+    monkeypatch.setattr(registry_module, "_instances", dict(registry_module._instances))
+    monkeypatch.setitem(registry_module._factories, "stub", lambda: stub)
+    return stub
+
+
+async def create_host_record(*, name: str, status: str, **columns: Any) -> Host:
+    now = utc_now()
+    host = Host(
+        name=name,
+        status=status,
+        internal_ssh_host=f"{name}.example.ts.net",
+        created_at=now,
+        updated_at=now,
+        **{"image": ExeSettings().default_image, **columns},  # pyright: ignore[reportCallIssue]
+    )
+    async with async_session_factory() as session:
+        session.add(host)
+        await session.commit()
+        await session.refresh(host)
+    return host

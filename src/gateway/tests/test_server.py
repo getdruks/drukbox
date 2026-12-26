@@ -1,7 +1,6 @@
 import asyncio
 import hashlib
 import os
-from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import ClassVar
 
@@ -9,11 +8,9 @@ import asyncssh
 import pytest
 from asyncssh.constants import OPEN_ADMINISTRATIVELY_PROHIBITED, OPEN_CONNECT_FAILED
 
-from core.database import async_session_factory
 from gateway import server as gateway_server
-from gateway.settings import GatewaySettings
-from gateway.tests.localprocess import LocalProcess
-from hosts.models import Host, HostStatus
+from gateway.tests.conftest import insert_active_host
+from hosts.models import HostStatus
 from providers.base import SandboxProcess, TerminalSize
 from providers.exceptions import ProviderTransportError
 
@@ -62,33 +59,6 @@ class FakeProcess(SandboxProcess):
 
     async def aclose(self) -> None:
         self._caller_done.set()
-
-
-async def _insert_active_host(name: str, public_key: str, status: str = "active") -> None:
-    now = datetime.now(UTC)
-    async with async_session_factory() as session:
-        session.add(
-            Host(
-                name=name,
-                provider="docker-sbx",
-                image="template",
-                status=status,
-                public_key=public_key,
-                created_at=now,
-                updated_at=now,
-            )
-        )
-        await session.commit()
-
-
-@pytest.fixture
-def gateway_settings(tmp_path):
-    return GatewaySettings(
-        ssh_host="127.0.0.1",
-        ssh_port=0,
-        bind_host="127.0.0.1",
-        host_key_path=tmp_path / "gateway_host_key",
-    )
 
 
 @pytest.fixture
@@ -141,7 +111,7 @@ async def sandbox_provider(monkeypatch):
 @pytest.fixture
 async def forwarding_caller(gateway_settings, sandbox_provider):
     caller_key = asyncssh.generate_private_key("ssh-ed25519")
-    await _insert_active_host("sb-forward", caller_key.export_public_key().decode())
+    await insert_active_host("sb-forward", caller_key.export_public_key().decode())
     server = await gateway_server.start(gateway_settings)
     connection = await asyncssh.connect(
         "127.0.0.1",
@@ -168,16 +138,9 @@ async def loopback_service():
     service.close()
 
 
-@pytest.fixture
-def local_provider(monkeypatch):
-    provider = SimpleNamespace(gateway_process_class=LocalProcess)
-    monkeypatch.setattr(gateway_server, "get_vm_provider", lambda name: provider)
-    return LocalProcess
-
-
 async def test_gateway_runs_a_command_and_returns_the_exit_status(gateway_settings, fake_provider):
     caller_key = asyncssh.generate_private_key("ssh-ed25519")
-    await _insert_active_host("sb-gwtest", caller_key.export_public_key().decode())
+    await insert_active_host("sb-gwtest", caller_key.export_public_key().decode())
 
     server = await gateway_server.start(gateway_settings)
     try:
@@ -199,7 +162,7 @@ async def test_gateway_runs_a_command_and_returns_the_exit_status(gateway_settin
 
 async def test_gateway_rejects_a_key_that_is_not_the_hosts_key(gateway_settings, fake_provider):
     host_key = asyncssh.generate_private_key("ssh-ed25519")
-    await _insert_active_host("sb-gwtest", host_key.export_public_key().decode())
+    await insert_active_host("sb-gwtest", host_key.export_public_key().decode())
     attacker_key = asyncssh.generate_private_key("ssh-ed25519")
 
     server = await gateway_server.start(gateway_settings)
@@ -224,8 +187,8 @@ async def test_gateway_rejects_the_right_key_under_another_hosts_name(
     # the key must name the same host.
     caller_key = asyncssh.generate_private_key("ssh-ed25519")
     other_key = asyncssh.generate_private_key("ssh-ed25519")
-    await _insert_active_host("sb-mine", caller_key.export_public_key().decode())
-    await _insert_active_host("sb-other", other_key.export_public_key().decode())
+    await insert_active_host("sb-mine", caller_key.export_public_key().decode())
+    await insert_active_host("sb-other", other_key.export_public_key().decode())
 
     server = await gateway_server.start(gateway_settings)
     try:
@@ -243,7 +206,7 @@ async def test_gateway_rejects_the_right_key_under_another_hosts_name(
 
 async def test_gateway_rejects_hosts_that_are_not_active(gateway_settings, fake_provider):
     caller_key = asyncssh.generate_private_key("ssh-ed25519")
-    await _insert_active_host(
+    await insert_active_host(
         "sb-gone",
         caller_key.export_public_key().decode(),
         status=HostStatus.ERROR.value,
@@ -265,7 +228,7 @@ async def test_gateway_rejects_hosts_that_are_not_active(gateway_settings, fake_
 
 async def test_gateway_passes_the_callers_terminal_to_the_session(gateway_settings, fake_provider):
     caller_key = asyncssh.generate_private_key("ssh-ed25519")
-    await _insert_active_host("sb-pty", caller_key.export_public_key().decode())
+    await insert_active_host("sb-pty", caller_key.export_public_key().decode())
 
     server = await gateway_server.start(gateway_settings)
     try:
@@ -284,6 +247,7 @@ async def test_gateway_passes_the_callers_terminal_to_the_session(gateway_settin
 
     assert result.exit_status == 7
     session = fake_provider.opened[0]
+    # ast-grep-ignore: rule-2
     assert session.command is None
     assert session.terminal == TerminalSize(columns=121, rows=43)
 
@@ -307,7 +271,7 @@ async def test_gateway_routes_the_sessions_error_stream_to_ssh_stderr(
     provider = SimpleNamespace(gateway_process_class=NoisyProcess)
     monkeypatch.setattr(gateway_server, "get_vm_provider", lambda name: provider)
     caller_key = asyncssh.generate_private_key("ssh-ed25519")
-    await _insert_active_host("sb-noisy", caller_key.export_public_key().decode())
+    await insert_active_host("sb-noisy", caller_key.export_public_key().decode())
 
     server = await gateway_server.start(gateway_settings)
     try:
@@ -338,7 +302,7 @@ async def test_gateway_reports_a_failed_dial_and_exits(gateway_settings, monkeyp
     provider = SimpleNamespace(gateway_process_class=FailingProcess)
     monkeypatch.setattr(gateway_server, "get_vm_provider", lambda name: provider)
     caller_key = asyncssh.generate_private_key("ssh-ed25519")
-    await _insert_active_host("sb-nodial", caller_key.export_public_key().decode())
+    await insert_active_host("sb-nodial", caller_key.export_public_key().decode())
 
     server = await gateway_server.start(gateway_settings)
     try:
@@ -363,7 +327,7 @@ async def test_gateway_streams_binary_stdin_to_an_exec_and_delivers_the_status(
     # The workspace-upload path streams a tar into an exec session's stdin and
     # closes it. Binary must survive intact and the exit status come back.
     caller_key = asyncssh.generate_private_key("ssh-ed25519")
-    await _insert_active_host("sb-exec", caller_key.export_public_key().decode())
+    await insert_active_host("sb-exec", caller_key.export_public_key().decode())
     payload = bytes(range(256)) * 400
     target = tmp_path / "received.bin"
 

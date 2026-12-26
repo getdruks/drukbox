@@ -1,12 +1,20 @@
-from collections.abc import Iterator
+import hashlib
+from datetime import datetime
 
 import pytest
+from uuid6 import uuid7
 
+from core.database import async_session_factory
+from hosts.service import utc_now
 from providers import registry as registry_module
 from providers.base import VMCreateResult, VMProvider
 from providers.capabilities import Egress, RecordStep, TemplateCapability
 from providers.docker.images import derive_image_name
+from providers.docker.tests.conftest import registry_access  # noqa: F401
 from providers.exceptions import ProviderError
+from templates.models import Template, TemplateStatus
+
+SETUP_SCRIPT = "apt-get update && apt-get install -y nodejs"
 
 
 class StubTemplateProvider(TemplateCapability, VMProvider):
@@ -85,15 +93,43 @@ class StubTemplateProvider(TemplateCapability, VMProvider):
 
 
 @pytest.fixture
-def template_provider() -> Iterator[StubTemplateProvider]:
-    factories = dict(registry_module._factories)
-    instances = dict(registry_module._instances)
+def template_provider(monkeypatch: pytest.MonkeyPatch) -> StubTemplateProvider:
     provider = StubTemplateProvider()
-    registry_module._factories[provider.name] = lambda: provider
-    try:
-        yield provider
-    finally:
-        registry_module._factories.clear()
-        registry_module._factories.update(factories)
-        registry_module._instances.clear()
-        registry_module._instances.update(instances)
+    monkeypatch.setattr(registry_module, "_instances", dict(registry_module._instances))
+    monkeypatch.setitem(registry_module._factories, provider.name, lambda: provider)
+    return provider
+
+
+async def create_template_record(
+    *,
+    provider: str = "exe",
+    status: str = TemplateStatus.AVAILABLE.value,
+    base_image: str = "stub:base",
+    setup_script: str = SETUP_SCRIPT,
+    label: str = "",
+    image: str = "",
+    last_error: str = "",
+    created_at: datetime | None = None,
+    last_used_at: datetime | None = None,
+) -> Template:
+    now = created_at or utc_now()
+    template = Template(
+        id=uuid7(),
+        provider=provider,
+        base_image=base_image,
+        base_image_ref="stub@sha256:" + "a" * 64,
+        setup_script_hash=hashlib.sha256(setup_script.encode()).hexdigest(),
+        setup_script=setup_script,
+        label=label,
+        image=image,
+        status=status,
+        last_error=last_error,
+        created_at=now,
+        updated_at=now,
+        last_used_at=last_used_at,
+    )
+    async with async_session_factory() as session:
+        session.add(template)
+        await session.commit()
+        await session.refresh(template)
+    return template

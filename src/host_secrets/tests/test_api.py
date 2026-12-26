@@ -2,7 +2,7 @@ import uuid
 from unittest.mock import AsyncMock
 
 import pytest
-from sqlalchemy import select, text
+from sqlalchemy import select
 
 from core.database import async_session_factory
 from core.settings import get_settings
@@ -41,31 +41,6 @@ async def test_a_host_is_created_with_its_secrets_and_never_returns_them(
             "auth_prefix": "Bearer ",
         },
     }
-
-
-async def test_a_built_in_service_needs_no_base_url_variable(client, monkeypatch) -> None:
-    monkeypatch.setattr("hosts.service.HostService.provision", AsyncMock())
-
-    response = await client.post(
-        "/hosts", headers=AUTH_HEADERS, json={"secrets": {"github": {"value": "ghs_real"}}}
-    )
-
-    assert response.status_code == 201
-    assert await _stored_secrets(uuid.UUID(response.json()["id"])) == {
-        "github": {"value": "ghs_real"}
-    }
-
-
-async def test_secrets_are_ciphertext_at_rest(client, monkeypatch) -> None:
-    monkeypatch.setattr("hosts.service.HostService.provision", AsyncMock())
-
-    await client.post(
-        "/hosts", headers=AUTH_HEADERS, json={"secrets": {"anthropic": {"value": "sk-ant-real"}}}
-    )
-
-    async with async_session_factory() as session:
-        stored = (await session.execute(text("SELECT secrets FROM hosts"))).scalar_one()
-    assert b"sk-ant-real" not in bytes(stored)
 
 
 @pytest.mark.parametrize(

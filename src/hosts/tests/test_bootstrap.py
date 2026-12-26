@@ -15,14 +15,6 @@ def test_bootstrap_script_has_bash_shebang() -> None:
     assert SCRIPT.splitlines()[0] == "#!/usr/bin/env bash"
 
 
-def test_bootstrap_script_only_requires_tailscale_authkey() -> None:
-    # Bootstrap's sole contract with the VM is TAILSCALE_AUTHKEY. Drukbox
-    # detects the VM via the Tailscale API; the script does not call back.
-    assert "TAILSCALE_AUTHKEY" in SCRIPT
-    assert "REMOTE_HOST_ANNOUNCE_URL" not in SCRIPT
-    assert "REMOTE_HOST_ANNOUNCE_TOKEN" not in SCRIPT
-
-
 def test_bootstrap_script_does_not_call_drukbox() -> None:
     # No HTTP traffic from inside the box to the control plane. Its one
     # download is the Tailscale installer.

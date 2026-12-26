@@ -55,38 +55,12 @@ async def test_an_issuer_is_fetched_once_and_kept_until_it_ages(secrets) -> None
 
 
 @respx.mock
-async def test_a_static_entry_never_touches_the_issuer(secrets) -> None:
-    route = respx.get(ISSUER["url"])
-
-    secret = await secrets.current(_host(), "github", {"value": "ghs_static"})
-
-    assert secret == secrets_module.Secret(value="ghs_static")
-    assert route.call_count == 0
-
-
-@respx.mock
 async def test_the_issuer_expiry_wins_over_the_refresh_interval() -> None:
     expires_at = datetime.now(UTC) + timedelta(minutes=5)
     respx.get(ISSUER["url"]).respond(json={"value": "x", "expires_at": expires_at.isoformat()})
     async with httpx.AsyncClient() as client:
         secret = await secrets_module.Secret.fetch(ISSUER, client)
     assert secret.expires_at == expires_at
-
-
-@respx.mock
-async def test_a_value_near_its_end_is_fetched_again_and_the_old_one_serves_meanwhile(
-    secrets,
-) -> None:
-    host = _host()
-    soon = (datetime.now(UTC) + timedelta(seconds=30)).isoformat()
-    route = respx.get(ISSUER["url"]).respond(json={"value": "ghs_old", "expires_at": soon})
-    assert (await secrets.current(host, "github", ENTRY)).value == "ghs_old"
-
-    route.respond(json={"value": "ghs_new", "expires_at": soon})
-    assert (await secrets.current(host, "github", ENTRY)).value == "ghs_old"
-
-    await _eventually(lambda: route.call_count == 2)
-    assert (await secrets.current(host, "github", ENTRY)).value == "ghs_new"
 
 
 @respx.mock
@@ -97,6 +71,7 @@ async def test_a_value_near_its_end_is_fetched_again_and_the_old_one_serves_mean
         {"json": {"token": "wrong-shape"}},
         {"json": {"value": ""}},
         {"json": {"value": "x", "expires_at": "2026-01-01T00:00:00"}},
+        {"json": {"value": "x", "expires_at": "2020-01-01T00:00:00Z"}},
         {"text": "not json"},
     ],
 )
@@ -137,22 +112,10 @@ async def test_a_wrong_answer_is_logged_without_its_content(secrets, caplog) -> 
     assert "secret-xyz" not in caplog.text
 
 
-@respx.mock
-async def test_an_answer_that_has_already_expired_is_a_failure(secrets) -> None:
-    past = (datetime.now(UTC) - timedelta(seconds=1)).isoformat()
-    respx.get(ISSUER["url"]).respond(json={"value": "ghs_dead", "expires_at": past})
-
-    with pytest.raises(secrets_module.IssuerUnavailableError):
-        await secrets.current(_host(), "github", ENTRY)
-
-
-async def test_a_value_that_expires_during_a_failed_fetch_is_not_served(
-    secrets, monkeypatch
-) -> None:
+async def test_an_expired_value_is_not_served_after_a_failed_fetch(secrets, monkeypatch) -> None:
     key = (_host(), "github")
 
-    async def slow_failure(cls, issuer, client):
-        await asyncio.sleep(0.3)
+    async def failing_fetch(cls, issuer, client):
         raise secrets_module.IssuerError("ConnectError")
 
     with respx.mock:
@@ -161,7 +124,7 @@ async def test_a_value_that_expires_during_a_failed_fetch_is_not_served(
         assert (await secrets.current(*key, ENTRY)).value == "ghs_old"
     await asyncio.sleep(0.25)
 
-    monkeypatch.setattr(secrets_module.Secret, "fetch", classmethod(slow_failure))
+    monkeypatch.setattr(secrets_module.Secret, "fetch", classmethod(failing_fetch))
     with pytest.raises(secrets_module.IssuerUnavailableError):
         await secrets.current(*key, ENTRY)
 
@@ -177,6 +140,7 @@ async def test_the_old_value_serves_while_a_fetch_is_under_way(secrets, monkeypa
 
     async def paused_fetch(cls, issuer, client):
         nonlocal fetches
+        assert issuer == ISSUER
         fetches += 1
         await release.wait()
         return secrets_module.Secret(
@@ -213,12 +177,6 @@ async def test_the_retry_wait_starts_when_a_slow_fetch_fails(secrets, monkeypatc
         await secrets.current(*key, ENTRY)
 
     assert attempts == 1, "the wait counts from the failure, not from the start of the fetch"
-
-
-async def _eventually(check) -> None:
-    async with asyncio.timeout(1):
-        while not check():
-            await asyncio.sleep(0.01)
 
 
 @respx.mock
@@ -310,4 +268,5 @@ async def test_a_header_h11_refuses_never_reaches_the_error_chain() -> None:
             await secrets_module.Secret.fetch(ISSUER, client)
 
     assert not caught.value.__cause__
+    assert caught.value.__suppress_context__
     assert "sk-live" not in repr(caught.value)

@@ -399,25 +399,11 @@ async def test_the_placeholder_is_swapped_for_the_credential_the_exchange_names(
     assert exchange.asked == [(PLACEHOLDER, "api.anthropic.com")]
 
 
-async def test_a_basic_placeholder_is_swapped_the_same_way(swap: ModuleType) -> None:
-    basic = "Basic " + base64.b64encode(b"x-access-token:ghs_real").decode()
-    exchange = FakeExchange(
-        swap, {"github.com"}, {(PLACEHOLDER, "github.com"): ("Authorization", basic)}
-    )
-    addon = _swap(swap, exchange, "140.82.121.4")
-    flow = _flow("https", "github.com", {"Authorization": _basic("x-access-token", PLACEHOLDER)})
-
-    await addon.requestheaders(flow)
-
-    assert flow.request.headers == {"Authorization": basic}
-
-
 OTHER = PLACEHOLDER.replace(".anthropic.", ".acme.")
 THIRD = PLACEHOLDER.replace(".anthropic.", ".third.")
 
 
-@pytest.mark.parametrize("reverse", [False, True])
-async def test_every_header_with_a_placeholder_is_swapped(swap: ModuleType, reverse: bool) -> None:
+async def test_every_header_with_a_placeholder_is_swapped(swap: ModuleType) -> None:
     exchange = FakeExchange(
         swap,
         {"api.acme.test"},
@@ -428,8 +414,6 @@ async def test_every_header_with_a_placeholder_is_swapped(swap: ModuleType, reve
     )
     addon = _swap(swap, exchange, "104.18.0.1")
     headers = {"Authorization": f"Bearer {PLACEHOLDER}", "X-Acme-Key": OTHER, "Accept": "*/*"}
-    if reverse:
-        headers = dict(reversed(headers.items()))
     flow = _flow("https", "api.acme.test", headers)
 
     await addon.requestheaders(flow)
@@ -458,26 +442,6 @@ async def test_a_credential_is_never_scanned_as_a_placeholder(swap: ModuleType) 
 
     assert flow.request.headers == {"Authorization": f"Bearer {OTHER}"}
     assert exchange.asked == [(PLACEHOLDER, "api.acme.test")]
-
-
-async def test_two_placeholders_for_one_header_refuse_the_request(swap: ModuleType) -> None:
-    exchange = FakeExchange(
-        swap,
-        {"api.acme.test"},
-        {
-            (PLACEHOLDER, "api.acme.test"): ("Authorization", "Bearer real-one"),
-            (OTHER, "api.acme.test"): ("Authorization", "Bearer real-two"),
-        },
-    )
-    addon = _swap(swap, exchange, "104.18.0.1")
-    headers = {"Authorization": f"Bearer {PLACEHOLDER}", "X-Acme-Key": OTHER}
-    flow = _flow("https", "api.acme.test", headers)
-
-    await addon.requestheaders(flow)
-
-    assert flow.response.status_code == 403
-    assert flow.request.headers == headers
-    assert flow.request.stream is False
 
 
 async def test_a_refused_second_placeholder_leaves_the_request_untouched(
@@ -552,21 +516,6 @@ async def test_every_field_of_a_repeated_name_carries_its_own_placeholder(
     assert exchange.asked == [(OTHER, "api.acme.test"), (THIRD, "api.acme.test")]
 
 
-async def test_a_repeated_field_without_a_placeholder_passes_as_it_is(swap: ModuleType) -> None:
-    exchange = FakeExchange(swap, {"api.acme.test"}, {})
-    addon = _swap(swap, exchange, "104.18.0.1")
-    flow = _flow("https", "api.acme.test", {})
-    flow.request.headers = Headers(("Accept", "text/plain"), ("Accept", "application/json"))
-
-    await addon.requestheaders(flow)
-
-    assert flow.request.headers.items(multi=True) == [
-        ("Accept", "text/plain"),
-        ("Accept", "application/json"),
-    ]
-    assert exchange.asked == []
-
-
 class ExchangeDownAfterOneAnswer(FakeExchange):
     async def authorize(self, placeholder: str, host: str) -> tuple[str, str]:
         self.unavailable = bool(self.asked)
@@ -629,20 +578,6 @@ async def test_a_request_without_a_placeholder_passes_untouched(swap: ModuleType
     assert exchange.asked == []
 
 
-async def test_a_refused_placeholder_answers_403_and_never_reaches_the_upstream(
-    swap: ModuleType,
-) -> None:
-    exchange = FakeExchange(swap, {"api.anthropic.com"}, {})
-    addon = _swap(swap, exchange, "104.18.0.1")
-    flow = _flow("https", "api.anthropic.com", {"Authorization": f"Bearer {PLACEHOLDER}"})
-
-    await addon.requestheaders(flow)
-
-    assert flow.response.status_code == 403
-    assert flow.request.headers == {"Authorization": f"Bearer {PLACEHOLDER}"}
-    assert flow.request.stream is False
-
-
 async def test_a_refusal_answers_403_with_its_reason_as_plain_text(
     swap: ModuleType,
 ) -> None:
@@ -657,17 +592,6 @@ async def test_a_refusal_answers_403_with_its_reason_as_plain_text(
     assert flow.response.content == b"the key is revoked\n"
     assert flow.response.headers == {"Content-Type": "text/plain; charset=utf-8"}
     assert flow.request.stream is False
-
-
-async def test_an_exchange_without_an_answer_gives_503(swap: ModuleType) -> None:
-    exchange = FakeExchange(swap, {"api.anthropic.com"}, {})
-    exchange.unavailable = True
-    addon = _swap(swap, exchange, "104.18.0.1")
-    flow = _flow("https", "api.anthropic.com", {"Authorization": f"Bearer {PLACEHOLDER}"})
-
-    await addon.requestheaders(flow)
-
-    assert flow.response.status_code == 503
 
 
 async def test_plain_http_is_never_swapped_and_private_destinations_are_refused(

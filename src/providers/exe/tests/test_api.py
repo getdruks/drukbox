@@ -8,13 +8,11 @@ import respx
 from providers.exe import exceptions
 from providers.exe.api import ExeAPI, _encode_setup_script
 
+CREATED = b'{"vm_name": "sb-1", "ssh_port": 22}'
+
 
 def _api() -> ExeAPI:
     return ExeAPI(base_url="https://exe.dev", token="token")
-
-
-def test_parse_json_response_accepts_single_object():
-    assert _api()._parse_json_response('{"vm_name": "vm-1"}') == {"vm_name": "vm-1"}
 
 
 def test_parse_json_response_merges_json_lines():
@@ -41,12 +39,9 @@ def test_encode_setup_script_preserves_dollar_signs_and_shell_metas():
     assert encoded == '"echo \\"$HOME\\" `date`"'
 
 
-@pytest.mark.asyncio
 @respx.mock(base_url="https://exe.dev")
 async def test_create_vm_includes_setup_script_in_command(respx_mock):
-    route = respx_mock.post("/exec").mock(
-        return_value=httpx.Response(200, content=b'{"vm_name": "sb-1", "ssh_port": 22}'),
-    )
+    route = respx_mock.post("/exec").respond(200, content=CREATED)
 
     await _api().create_vm(
         name="sb-1",
@@ -59,12 +54,9 @@ async def test_create_vm_includes_setup_script_in_command(respx_mock):
     assert '--setup-script="#!/bin/bash\\necho \\"ready\\""' in body
 
 
-@pytest.mark.asyncio
 @respx.mock(base_url="https://exe.dev")
 async def test_create_vm_exports_env_after_setup_script_shebang(respx_mock):
-    route = respx_mock.post("/exec").mock(
-        return_value=httpx.Response(200, content=b'{"vm_name": "sb-1", "ssh_port": 22}'),
-    )
+    route = respx_mock.post("/exec").respond(200, content=CREATED)
 
     await _api().create_vm(
         name="sb-1",
@@ -88,14 +80,11 @@ async def test_create_vm_exports_env_after_setup_script_shebang(respx_mock):
     ]
 
 
-@pytest.mark.asyncio
 @respx.mock(base_url="https://exe.dev")
 async def test_create_vm_sends_a_setup_script_for_env_alone(respx_mock):
     # exe puts --env where only a login shell reads it. The setup script
     # writes the exports to ~/.bashrc, which every bash session reads.
-    route = respx_mock.post("/exec").mock(
-        return_value=httpx.Response(200, content=b'{"vm_name": "sb-1", "ssh_port": 22}'),
-    )
+    route = respx_mock.post("/exec").respond(200, content=CREATED)
 
     await _api().create_vm(name="sb-1", image="ubuntu:22.04", env={"FOO": "bar"})
 
@@ -111,13 +100,10 @@ async def test_create_vm_sends_a_setup_script_for_env_alone(respx_mock):
     ]
 
 
-@pytest.mark.asyncio
 @respx.mock(base_url="https://exe.dev")
 async def test_create_vm_installs_the_proxy_ca_with_sudo(respx_mock):
     # The setup script runs as a user with passwordless sudo, not as root.
-    route = respx_mock.post("/exec").mock(
-        return_value=httpx.Response(200, content=b'{"vm_name": "sb-1", "ssh_port": 22}'),
-    )
+    route = respx_mock.post("/exec").respond(200, content=CREATED)
 
     await _api().create_vm(name="sb-1", image="ubuntu:22.04", env={"SECRETS_PROXY_CA": "Q0VSVA=="})
 
@@ -128,12 +114,9 @@ async def test_create_vm_installs_the_proxy_ca_with_sudo(respx_mock):
     ]
 
 
-@pytest.mark.asyncio
 @respx.mock(base_url="https://exe.dev")
 async def test_create_vm_sets_git_up_with_sudo_for_a_github_secret(respx_mock):
-    route = respx_mock.post("/exec").mock(
-        return_value=httpx.Response(200, content=b'{"vm_name": "sb-1", "ssh_port": 22}'),
-    )
+    route = respx_mock.post("/exec").respond(200, content=CREATED)
 
     await _api().create_vm(name="sb-1", image="ubuntu:22.04", env={"GH_TOKEN": "drk.a.github.b"})
 
@@ -148,7 +131,6 @@ async def test_create_vm_sets_git_up_with_sudo_for_a_github_secret(respx_mock):
     )
 
 
-@pytest.mark.asyncio
 @respx.mock(base_url="https://exe.dev", assert_all_called=False)
 async def test_create_vm_refuses_a_setup_script_over_the_exe_limit(respx_mock):
     route = respx_mock.post("/exec")
@@ -166,7 +148,6 @@ def _setup_script(body: str) -> list[str]:
     return json.loads(quoted.group(1)).split("\n")
 
 
-@pytest.mark.asyncio
 async def test_create_vm_rejects_invalid_setup_env_name():
     # environment.get_export raises for a key that is not a shell identifier.
     with pytest.raises(ValueError, match="invalid VM environment variable name"):
@@ -178,59 +159,27 @@ async def test_create_vm_rejects_invalid_setup_env_name():
         )
 
 
-@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("options", "flags"),
+    [
+        ({"tags": ["managed-by-drukbox-prod"]}, "--tag=managed-by-drukbox-prod"),
+        ({"registry_auth": "bot:secret"}, "--registry-auth=bot:secret"),
+        ({"disk_gb": 50, "cpu": 8, "memory_gb": 16}, "--disk=50GB --cpu=8 --memory=16GB"),
+    ],
+)
 @respx.mock(base_url="https://exe.dev")
-async def test_create_vm_emits_tag_flag_for_each_tag(respx_mock):
-    route = respx_mock.post("/exec").mock(
-        return_value=httpx.Response(200, content=b'{"vm_name": "sb-1", "ssh_port": 22}'),
-    )
+async def test_create_vm_emits_the_flags_for_its_options(respx_mock, options, flags):
+    route = respx_mock.post("/exec").respond(200, content=CREATED)
 
-    await _api().create_vm(
-        name="sb-1",
-        image="ubuntu:22.04",
-        tags=["managed-by-drukbox-prod"],
-    )
+    await _api().create_vm(name="sb-1", image="ubuntu:22.04", **options)
 
     body = route.calls.last.request.content.decode()
-    assert "--tag=managed-by-drukbox-prod" in body
+    assert flags in body
 
 
-@pytest.mark.asyncio
-@respx.mock(base_url="https://exe.dev")
-async def test_create_vm_emits_registry_auth_flag(respx_mock):
-    route = respx_mock.post("/exec").mock(
-        return_value=httpx.Response(200, content=b'{"vm_name": "sb-1", "ssh_port": 22}'),
-    )
-
-    await _api().create_vm(
-        name="sb-1",
-        image="ghcr.io/acme/templates:abc123",
-        registry_auth="bot:secret",
-    )
-
-    body = route.calls.last.request.content.decode()
-    assert "--registry-auth=bot:secret" in body
-
-
-@pytest.mark.asyncio
-@respx.mock(base_url="https://exe.dev")
-async def test_create_vm_emits_the_size_flags(respx_mock):
-    route = respx_mock.post("/exec").mock(
-        return_value=httpx.Response(200, content=b'{"vm_name": "sb-1", "ssh_port": 22}'),
-    )
-
-    await _api().create_vm(name="sb-1", image="ubuntu:22.04", disk_gb=50, cpu=8, memory_gb=16)
-
-    body = route.calls.last.request.content.decode()
-    assert "--disk=50GB --cpu=8 --memory=16GB" in body
-
-
-@pytest.mark.asyncio
 @respx.mock(base_url="https://exe.dev")
 async def test_create_vm_emits_only_the_size_it_is_given(respx_mock):
-    route = respx_mock.post("/exec").mock(
-        return_value=httpx.Response(200, content=b'{"vm_name": "sb-1", "ssh_port": 22}'),
-    )
+    route = respx_mock.post("/exec").respond(200, content=CREATED)
 
     await _api().create_vm(name="sb-1", image="ubuntu:22.04", cpu=4)
 
@@ -240,12 +189,9 @@ async def test_create_vm_emits_only_the_size_it_is_given(respx_mock):
     assert "--disk" not in body
 
 
-@pytest.mark.asyncio
 @respx.mock(base_url="https://exe.dev")
 async def test_create_vm_omits_setup_script_when_none(respx_mock):
-    route = respx_mock.post("/exec").mock(
-        return_value=httpx.Response(200, content=b'{"vm_name": "sb-1", "ssh_port": 22}'),
-    )
+    route = respx_mock.post("/exec").respond(200, content=CREATED)
 
     await _api().create_vm(name="sb-1", image="ubuntu:22.04")
 
@@ -253,7 +199,6 @@ async def test_create_vm_omits_setup_script_when_none(respx_mock):
     assert "--setup-script" not in body
 
 
-@pytest.mark.asyncio
 @respx.mock(base_url="https://exe.dev")
 async def test_request_maps_auth_error(respx_mock):
     respx_mock.post("/exec").mock(
@@ -264,7 +209,6 @@ async def test_request_maps_auth_error(respx_mock):
         await _api()._request("whoami")
 
 
-@pytest.mark.asyncio
 @respx.mock(base_url="https://exe.dev")
 async def test_request_maps_command_error(respx_mock):
     respx_mock.post("/exec").mock(
@@ -275,7 +219,6 @@ async def test_request_maps_command_error(respx_mock):
         await _api()._request("bad")
 
 
-@pytest.mark.asyncio
 @respx.mock(base_url="https://exe.dev")
 async def test_request_sends_authorization_and_text_body(respx_mock):
     route = respx_mock.post("/exec").mock(return_value=httpx.Response(200, content=b"{}"))
@@ -288,7 +231,6 @@ async def test_request_sends_authorization_and_text_body(respx_mock):
     assert call.request.content == b"whoami --json"
 
 
-@pytest.mark.asyncio
 @respx.mock(base_url="https://exe.dev")
 async def test_request_names_exception_type_for_blank_transport_error(respx_mock):
     read_timeout = httpx.ReadTimeout("")
@@ -300,12 +242,9 @@ async def test_request_names_exception_type_for_blank_transport_error(respx_mock
     assert exc_info.value.__cause__ is read_timeout
 
 
-@pytest.mark.asyncio
 @respx.mock(base_url="https://exe.dev")
 async def test_create_vm_raises_read_timeout_floor_when_general_timeout_below(respx_mock):
-    route = respx_mock.post("/exec").mock(
-        return_value=httpx.Response(200, content=b'{"vm_name": "sb-1", "ssh_port": 22}'),
-    )
+    route = respx_mock.post("/exec").respond(200, content=CREATED)
 
     # The default 30s timeout sits below the creation floor.
     await ExeAPI(base_url="https://exe.dev", token="token").create_vm(
@@ -319,12 +258,9 @@ async def test_create_vm_raises_read_timeout_floor_when_general_timeout_below(re
     assert timeout["pool"] == 30.0
 
 
-@pytest.mark.asyncio
 @respx.mock(base_url="https://exe.dev")
 async def test_create_vm_keeps_configured_timeout_when_above_floor(respx_mock):
-    route = respx_mock.post("/exec").mock(
-        return_value=httpx.Response(200, content=b'{"vm_name": "sb-1", "ssh_port": 22}'),
-    )
+    route = respx_mock.post("/exec").respond(200, content=CREATED)
 
     await ExeAPI(base_url="https://exe.dev", token="token", timeout=120.0).create_vm(
         name="sb-1", image="ubuntu:22.04"
@@ -333,12 +269,9 @@ async def test_create_vm_keeps_configured_timeout_when_above_floor(respx_mock):
     assert route.calls.last.request.extensions["timeout"]["read"] == 120.0
 
 
-@pytest.mark.asyncio
 @respx.mock(base_url="https://exe.dev")
 async def test_ordinary_command_after_create_vm_uses_general_timeout(respx_mock):
-    route = respx_mock.post("/exec").mock(
-        return_value=httpx.Response(200, content=b'{"vm_name": "sb-1", "ssh_port": 22}'),
-    )
+    route = respx_mock.post("/exec").respond(200, content=CREATED)
 
     # Creation must not leak its bigger budget into later commands on the client.
     api = ExeAPI(base_url="https://exe.dev", token="token")
@@ -348,7 +281,6 @@ async def test_ordinary_command_after_create_vm_uses_general_timeout(respx_mock)
     assert route.calls.last.request.extensions["timeout"]["read"] == 30.0
 
 
-@pytest.mark.asyncio
 @respx.mock(base_url="https://exe.dev")
 async def test_delete_vm_uses_rm_json_command(respx_mock):
     route = respx_mock.post("/exec").mock(
@@ -361,7 +293,6 @@ async def test_delete_vm_uses_rm_json_command(respx_mock):
     assert route.calls.last.request.content == b"rm --json vm-1"
 
 
-@pytest.mark.asyncio
 @respx.mock(base_url="https://exe.dev")
 async def test_delete_vm_maps_not_found_error(respx_mock):
     respx_mock.post("/exec").mock(
@@ -372,7 +303,6 @@ async def test_delete_vm_maps_not_found_error(respx_mock):
         await _api().delete_vm("vm-1")
 
 
-@pytest.mark.asyncio
 @respx.mock(base_url="https://exe.dev")
 async def test_create_http_proxy_uses_expected_command(respx_mock):
     route = respx_mock.post("/exec").mock(return_value=httpx.Response(200, content=b""))
@@ -392,7 +322,6 @@ async def test_create_http_proxy_uses_expected_command(respx_mock):
     )
 
 
-@pytest.mark.asyncio
 @respx.mock(base_url="https://exe.dev")
 async def test_create_http_proxy_maps_already_exists(respx_mock):
     respx_mock.post("/exec").mock(
@@ -407,24 +336,6 @@ async def test_create_http_proxy_maps_already_exists(respx_mock):
         )
 
 
-@pytest.mark.asyncio
-@respx.mock(base_url="https://exe.dev")
-async def test_create_http_proxy_accepts_empty_success_output(respx_mock):
-    route = respx_mock.post("/exec").mock(return_value=httpx.Response(200, content=b""))
-
-    await _api().create_http_proxy(
-        name="mirror",
-        target="https://httpbin.org/",
-        headers={"Authorization": "Bearer token"},
-    )
-
-    assert route.calls.last.request.content == (
-        b"integrations add http-proxy --name=mirror --target=https://httpbin.org/ "
-        b"--header='Authorization: Bearer token'"
-    )
-
-
-@pytest.mark.asyncio
 @respx.mock(base_url="https://exe.dev")
 async def test_delete_http_proxy_maps_not_found(respx_mock):
     respx_mock.post("/exec").mock(
@@ -435,7 +346,6 @@ async def test_delete_http_proxy_maps_not_found(respx_mock):
         await _api().delete_http_proxy("missing")
 
 
-@pytest.mark.asyncio
 @respx.mock(base_url="https://exe.dev")
 async def test_attach_http_proxy_uses_expected_command(respx_mock):
     route = respx_mock.post("/exec").mock(return_value=httpx.Response(200, content=b""))
@@ -445,7 +355,6 @@ async def test_attach_http_proxy_uses_expected_command(respx_mock):
     assert route.calls.last.request.content == b"integrations attach mirror vm:vm-1"
 
 
-@pytest.mark.asyncio
 @respx.mock(base_url="https://exe.dev")
 async def test_attach_http_proxy_maps_missing_vm(respx_mock):
     respx_mock.post("/exec").mock(
@@ -456,7 +365,6 @@ async def test_attach_http_proxy_maps_missing_vm(respx_mock):
         await _api().attach_http_proxy("mirror", attach_vm="vm-1")
 
 
-@pytest.mark.asyncio
 @respx.mock(base_url="https://exe.dev")
 async def test_detach_http_proxy_uses_expected_command(respx_mock):
     route = respx_mock.post("/exec").mock(return_value=httpx.Response(200, content=b""))
@@ -466,7 +374,6 @@ async def test_detach_http_proxy_uses_expected_command(respx_mock):
     assert route.calls.last.request.content == b"integrations detach mirror vm:vm-1"
 
 
-@pytest.mark.asyncio
 @respx.mock(base_url="https://exe.dev")
 async def test_detach_http_proxy_maps_missing_vm(respx_mock):
     respx_mock.post("/exec").mock(
@@ -477,7 +384,6 @@ async def test_detach_http_proxy_maps_missing_vm(respx_mock):
         await _api().detach_http_proxy("mirror", attach_vm="vm-1")
 
 
-@pytest.mark.asyncio
 @respx.mock(base_url="https://exe.dev")
 async def test_attach_http_proxy_routes_integration_not_found_even_when_message_mentions_vm(
     respx_mock,
@@ -490,7 +396,6 @@ async def test_attach_http_proxy_routes_integration_not_found_even_when_message_
         await _api().attach_http_proxy("mirror", attach_vm="vm-1")
 
 
-@pytest.mark.asyncio
 @respx.mock(base_url="https://exe.dev")
 async def test_detach_http_proxy_routes_integration_not_found_even_when_message_mentions_vm(
     respx_mock,
