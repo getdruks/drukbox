@@ -666,6 +666,9 @@ def test_the_routes_option_is_read_as_comma_separated_name_path_and_upstream(
         ("/mcp/../api/accounts", False),
         ("/mcp/%2e%2e/api/accounts", False),
         ("/mcp/./x", False),
+        ("//api/mcp", False),
+        ("//[/../api", False),
+        ("/mcp/#/../../api", False),
     ],
 )
 def test_a_route_serves_its_path_and_the_paths_below_it(
