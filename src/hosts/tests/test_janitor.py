@@ -1,7 +1,11 @@
+import asyncio
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock
 
-from core.database import async_session_factory
+import pytest
+
+from core.database import async_session_factory, engine
+from core.exceptions import ResourceNotFoundError
 from core.settings import get_settings
 from hosts.janitor import purge_deleted_hosts, reap_expired_hosts
 from hosts.models import Host, HostStatus
@@ -111,6 +115,46 @@ async def test_janitor_delete_skips_a_host_renewed_in_the_race(monkeypatch):
     delete_vm.assert_not_awaited()
     async with async_session_factory() as session:
         assert (await session.get_one(Host, host.id)).is_active
+
+
+@pytest.mark.skipif(engine.dialect.name != "postgresql", reason="SQLite has no row locks")
+@pytest.mark.parametrize("use", ["renew", "claim", "delete"])
+async def test_a_host_under_deletion_is_gone_for_every_other_caller(monkeypatch, use):
+    host = await create_host_record(
+        name="lb-sandbox-going",
+        status=HostStatus.ACTIVE.value,
+        pool_member=use == "claim",
+        tailscale_device_id="n123CNTRL",
+    )
+    admin = ServiceAccount.ADMIN
+
+    async def use_host() -> Host | bool | None:
+        async with async_session_factory() as session:
+            service = HostService(session)
+            if use == "renew":
+                return await service.renew_host(host.id, service_account=admin)
+            if use == "delete":
+                return await service.delete_host(host.id, service_account=admin)
+            return await service._try_claim_pool_host(service_account=admin, provider=host.provider)
+
+    uses: list[asyncio.Task[Host | bool | None]] = []
+
+    async def delete_vm(self, name: str) -> None:
+        if not uses:
+            uses.append(asyncio.create_task(use_host()))
+            await asyncio.wait(uses, timeout=0.5)
+
+    monkeypatch.setattr("providers.exe.provider.ExeProvider.delete_vm", delete_vm)
+    async with async_session_factory() as session:
+        await HostService(session, tailscale=AsyncMock()).delete_host(
+            host.id, service_account=admin
+        )
+
+    if use == "claim":
+        assert not await uses[0]
+    else:
+        with pytest.raises(ResourceNotFoundError):
+            await uses[0]
 
 
 async def test_reap_does_not_report_a_host_renewed_in_the_race(monkeypatch):

@@ -6,7 +6,7 @@ import pytest
 from sqlalchemy import func, select, update
 from sqlalchemy.exc import SQLAlchemyError
 
-from core.database import async_session_factory
+from core.database import async_session_factory, engine
 from core.settings import get_settings
 from hosts.models import Host, HostStatus, IdempotencyKey
 from hosts.service import HostService, utc_now
@@ -781,8 +781,11 @@ async def _mark_deleted(host_id: uuid.UUID, at: datetime) -> None:
         await session.commit()
 
 
+@pytest.mark.skipif(
+    engine.dialect.name == "postgresql", reason="the row lock keeps a second delete out"
+)
 async def test_a_delete_keeps_the_time_of_a_delete_that_finished_first(client, monkeypatch):
-    # The commit after the Tailscale release drops the row lock, so another delete can finish.
+    # SQLite has no row locks, so another delete can finish.
     monkeypatch.setattr("networking.tailscale.Tailscale.release_device", AsyncMock())
     host = await create_host_record(
         name="lb-sandbox-test", status=HostStatus.ACTIVE.value, tailscale_device_id="n123CNTRL"
@@ -844,8 +847,9 @@ async def test_create_host_fails_when_the_host_was_deleted_while_it_was_provisio
     assert response.status_code == 502
 
 
-async def test_delete_host_clears_tailscale_device_id_when_vm_teardown_fails(client, monkeypatch):
-    # A retry must not release the device again.
+async def test_delete_host_repeats_the_whole_teardown_when_the_vm_teardown_fails(
+    client, monkeypatch
+):
     mocked_delete_device = AsyncMock()
     mocked_delete_vm = AsyncMock(side_effect=ProviderTransportError("exe.dev API failed"))
     monkeypatch.setattr("networking.tailscale.Tailscale.release_device", mocked_delete_device)
@@ -865,9 +869,7 @@ async def test_delete_host_clears_tailscale_device_id_when_vm_teardown_fails(cli
     mocked_delete_device.assert_awaited_once_with("n123CNTRL")
 
     async with async_session_factory() as session:
-        persisted = await session.get(Host, host.id)
-        assert persisted
-        assert not persisted.tailscale_device_id
+        assert (await session.get_one(Host, host.id)).tailscale_device_id == "n123CNTRL"
 
     mocked_delete_vm.side_effect = None
     mocked_delete_device.reset_mock()
@@ -878,10 +880,12 @@ async def test_delete_host_clears_tailscale_device_id_when_vm_teardown_fails(cli
     )
 
     assert second.status_code == 204
-    mocked_delete_device.assert_not_awaited()
+    mocked_delete_device.assert_awaited_once_with("n123CNTRL")
 
     async with async_session_factory() as session:
-        assert (await session.get_one(Host, host.id)).deleted_at
+        deleted = await session.get_one(Host, host.id)
+        assert deleted.deleted_at
+        assert not deleted.tailscale_device_id
 
 
 async def test_delete_host_succeeds_when_vm_already_absent_at_provider(client, monkeypatch):

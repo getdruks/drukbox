@@ -567,13 +567,11 @@ class HostService:
         # An abandoned provision stranded in CREATING_VM may already have a
         # VM; delete_vm no-ops without one.
         if host.tailscale_device_id and self.tailscale:
-            # The cleared device_id commits before the VM goes, so a failed
-            # delete_vm does not repeat the release. Without Tailscale
-            # settings the auth-key TTL expires the device.
+            # No commit until the VM is gone: it would drop the row lock, and a
+            # renewal or a claim could succeed on a host that is about to go. A
+            # retry can release the device again. Without Tailscale settings the
+            # auth-key TTL expires the device.
             await self.tailscale.release_device(host.tailscale_device_id)
-            host.tailscale_device_id = None
-            host.updated_at = utc_now()
-            await self.session.commit()
         # Secrets go before the VM. A provider failure keeps the row for a retry.
         vm = get_vm_provider(host.provider)
         await vm.secrets.delete_secrets(vm=host.name)
@@ -596,7 +594,7 @@ class HostService:
             .where(Host.id == host.id)
             # A delete that finished first keeps its time.
             .where(Host.is_active)
-            .values(secrets={}, env={}, deleted_at=now, updated_at=now)
+            .values(secrets={}, env={}, tailscale_device_id=None, deleted_at=now, updated_at=now)
         )
         await self.session.commit()
         return True
