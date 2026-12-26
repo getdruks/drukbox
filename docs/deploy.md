@@ -311,7 +311,9 @@ and the username must name the same host. It then opens a session
 through the provider — `sbx exec` for `docker-sbx`. The daemon stops an
 idle sandbox; a connection through the gateway wakes it (approximately
 6 seconds) and keeps it awake while connected. The first data can
-therefore come after a short delay.
+therefore come after a short delay. A terminal session ends when its caller
+disconnects or stops answering for approximately 2 minutes. A command without a
+terminal runs to its end.
 
 The gateway serves an interactive shell, command execution, SFTP, and
 local port forwarding to the sandbox loopback. It refuses scp (the
