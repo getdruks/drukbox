@@ -190,7 +190,7 @@ async def test_delete_vm_raises_provider_not_found_when_instance_missing():
     with pytest.raises(ProviderNotFoundError):
         await provider.delete_vm("sb-missing")
     api.terminate_instance.assert_not_called()
-    api.delete_key_pair.assert_not_called()
+    api.delete_key_pair.assert_awaited_once_with("drukbox-sb-missing")
 
 
 async def test_create_vm_with_ssh_cidrs_set_does_not_auto_detect(monkeypatch):

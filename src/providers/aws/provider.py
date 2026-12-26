@@ -140,13 +140,15 @@ class AWSProvider(VMProvider[AwsSettings]):
         )
 
     async def delete_vm(self, name: str) -> None:
+        # The key pair goes first: it can remain when the instance is already gone,
+        # and a running instance does not need it.
+        await self.api.delete_key_pair(f"drukbox-{name}")
         instance_id = await self.api.find_instance_id_by_tag_name(
             name, managed_by=self._service_label
         )
         if not instance_id:
             raise ProviderNotFoundError(f"aws VM '{name}' was not found")
         await self.api.terminate_instance(instance_id)
-        await self.api.delete_key_pair(f"drukbox-{name}")
 
     async def aclose(self) -> None:
         """Each AWS call opens and closes its own client."""
