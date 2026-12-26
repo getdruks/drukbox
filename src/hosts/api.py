@@ -3,10 +3,14 @@ import uuid
 from typing import Annotated
 
 from fastapi import APIRouter, Body, Depends, Header, HTTPException, Path, Response, status
-from pydantic import AwareDatetime
+from pydantic import AfterValidator, AwareDatetime, Field
 from sqlalchemy.exc import SQLAlchemyError
 
-from host_secrets.schemas import SECRET_NAME_PATTERN
+from host_secrets.schemas import (
+    SECRET_NAME_PATTERN,
+    SecretEntry,
+    reject_unknown_secret_services,
+)
 from hosts import schemas
 from hosts.auth import ServiceAccountDep, require_auth
 from hosts.deps import get_host_service
@@ -51,6 +55,7 @@ async def create_host(
             service_account=service_account,
             env=host_create.env,
             secrets={name: entry.to_storage() for name, entry in host_create.secrets.items()},
+            accepts_secrets=host_create.accepts_secrets,
             image=host_create.image,
             template=host_create.template,
             expires_at=host_create.expires_at,
@@ -63,6 +68,7 @@ async def create_host(
             memory_gb=host_create.memory_gb,
             egress=host_create.egress,
             labels=host_create.labels,
+            service=host_create.service.model_dump() if host_create.service else None,
         )
     except (
         provider_exceptions.UnknownProviderError,
@@ -106,6 +112,19 @@ async def get_host(
     raise HTTPException(status_code=404, detail="host not found")
 
 
+@router.get("/{host_id}/service", response_model=schemas.ServiceOut)
+async def get_service_of_host(
+    host_id: uuid.UUID, service: HostServiceDep, service_account: ServiceAccountDep
+) -> schemas.ServiceOut:
+    """The service of a host and where its port is published."""
+    host = await service.get_host(host_id, service_account=service_account)
+    if not host:
+        raise HTTPException(status_code=404, detail="host not found")
+    if not host.service:
+        raise HTTPException(status_code=404, detail="host has no service")
+    return schemas.ServiceOut(**host.service, http_host=host.http_host, http_port=host.http_port)
+
+
 @router.post("/{host_id}/renew", response_model=schemas.HostOut)
 async def renew_host(
     host_id: uuid.UUID,
@@ -134,6 +153,27 @@ async def refresh_secret(
 ) -> Response:
     await service.refresh_secret(host_id, secret, service_account=service_account)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.post("/{host_id}/secrets", status_code=status.HTTP_201_CREATED)
+async def add_secrets(
+    host_id: uuid.UUID,
+    secrets: Annotated[
+        dict[str, SecretEntry],
+        Field(min_length=1),
+        AfterValidator(reject_unknown_secret_services),
+        Body(embed=True),
+    ],
+    service: HostServiceDep,
+    service_account: ServiceAccountDep,
+) -> dict[str, str]:
+    """The placeholder of each new secret. Drukbox keeps only its fingerprint, so
+    this answer is the one time that the caller reads it."""
+    return await service.add_secrets(
+        host_id,
+        {name: entry.to_storage() for name, entry in secrets.items()},
+        service_account=service_account,
+    )
 
 
 @router.delete("/{host_id}", status_code=status.HTTP_204_NO_CONTENT)

@@ -20,7 +20,10 @@ that true:
   host and does not own a runtime inside the VM. It creates a Linux user
   only on Hetzner, when `HETZNER_SSH_USERNAME` is not `root`. Everything
   past the SSH handshake is the caller's job. A template builder is the
-  one machine that Drukbox connects to over SSH.
+  one machine that Drukbox connects to over SSH. A host that runs a
+  service is the second kind of host: Drukbox starts its one command,
+  sends a `GET` to its health path until it answers, and hands back where
+  its port is published. It does nothing else in that host.
 - **Provider knowledge stays in the provider package.** Each package
   carries the fixes for that provider's sharp edges (EC2's
   split-horizon DNS, exe.dev's command escaping, Tailscale's
@@ -163,10 +166,14 @@ fingerprint of the random part. The sandbox receives the auth variable with
 the placeholder in its boot environment, next to the caller's `env`. On every
 provider but docker-sbx it also receives `HTTPS_PROXY`, `https_proxy`, and
 `NO_PROXY`, so it sends its HTTPS through the proxy at `SECRETS_PROXY_URL`,
-and the proxy's CA in `SECRETS_PROXY_CA`, which it installs at boot. A box
+and the proxy's CA in `SECRETS_PROXY_CA`, which it installs at boot. In a
+[host that runs a service](api.md#a-host-that-runs-a-service) the image
+installs it. A box
 with a `github` secret also points git at gh for its credential and rewrites
 SSH remotes to HTTPS, so git sends the placeholder as a Basic password and
-the proxy swaps it.
+the proxy swaps it. A
+[secret added to a running host](api.md#add-secrets-to-a-running-host) gets
+its placeholder the same way, and the caller carries it to the host.
 The proxy is the official mitmproxy image with the addon in `deploy/proxy` built in.
 It terminates TLS only for the hosts the exchange lists at `/upstreams`, the
 hosts with a registered secret, and tunnels every other host blind. For a

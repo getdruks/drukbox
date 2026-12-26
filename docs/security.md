@@ -78,7 +78,10 @@ covered in [Networking](networking.md). The security-relevant summary:
 - **Docker shares the daemon host's identity.** A sandbox published on a
   non-loopback `DOCKER_SSH_HOST` is reachable by everything that
   reaches that address. On a tailnet it has no device of its own, so ACL
-  tags cannot scope it. Each sandbox's key is the only boundary.
+  tags cannot scope it. Each sandbox's key is the only boundary. A host
+  that runs a service has no key: everything that reaches that address
+  reaches its port. So the service checks its own callers. Keep
+  `DOCKER_SSH_HOST` on loopback or on a private address.
 - **First-keyscan MITM window.** Off the tailnet, the `known_hosts`
   material is scanned over the public network and carries the usual
   trust-on-first-use window. Put the provider on the tailnet to run the
@@ -136,10 +139,13 @@ value files before the VM goes. The lease in `expires_at` schedules that
 deletion and does not revoke the credential. Revoke it at its source when a
 box must lose it at once.
 
-A box with secrets trusts the proxy's CA for the registered hosts. Whoever
+A box with secrets, or with `accepts_secrets`, trusts the proxy's CA for the
+registered hosts. Whoever
 holds the CA key can impersonate any host to that box. The key lives in the
 proxy's volume. Guard it like `SECRETS_KEY`. The API reads only the public
-certificate, from `SECRETS_PROXY_CA_FILE`.
+certificate, from `SECRETS_PROXY_CA_FILE`. A
+[host that runs a service](api.md#a-host-that-runs-a-service) trusts the CA
+only when its image installs the certificate.
 
 `POST /hosts` never returns a secret. A validation response omits the rejected
 input, so a bad value or a bad issuer header does not reach the caller. An

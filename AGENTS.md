@@ -115,6 +115,7 @@ uv run alembic upgrade head
 - `hosts.api` owns HTTP request and response concerns.
 - `hosts.service.HostService` owns host lifecycle behavior.
 - `hosts.service.HostService.put_secrets` mints a placeholder per secret when a host provisions and hands each secret to the provider's `secrets`.
+- `hosts.service.HostService.add_secrets` stores new secrets on a running host that was made with `accepts_secrets`, and returns each placeholder once. It changes nothing in the host.
 - Each provider declares `secrets`, how a secret reaches its boxes: `ProxyInjection` on every provider but docker-sbx, `SbxInjection` on docker-sbx.
 - `secrets_exchange.secrets.Secrets` holds the current secret per entry. It fetches from an `issuer` on demand and keeps the value in memory.
 - `http_proxies.service.HTTPProxyService` owns HTTP proxy behavior.
@@ -145,7 +146,9 @@ Lifecycle states are defined in `hosts.models.HostStatus`:
 `POST /hosts` runs the full provision inline: ask the network provider for join
 credentials, ask the VM provider to create the VM, poll the Tailscale API for
 the new device by hostname, capture its device ID, ssh-keyscan the host,
-mark it `active`, and return `201 Created`. If any step errors, the host row
+mark it `active`, and return `201 Created`. A host with `service` has no sshd,
+so no keyscan runs: the provision asks its health path until it answers `200`
+(`HostService.wait_for_service`). If any step errors, the host row
 is left in `error` state and the response is `502 Bad Gateway`. When the VM
 provider is unavailable for a moment (`ProviderUnavailableError`), the response
 is `503` with `Retry-After` instead.

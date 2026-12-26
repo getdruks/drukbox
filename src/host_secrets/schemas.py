@@ -1,3 +1,4 @@
+import re
 from typing import Annotated, Any, Self
 
 from pydantic import (
@@ -11,7 +12,7 @@ from pydantic import (
     model_validator,
 )
 
-from host_secrets.catalog import BEARER_HEADER, BEARER_PREFIX, BUILT_IN_HOSTS, SERVICE_FIELDS
+from host_secrets import catalog
 
 HOST_PATTERN = (
     r"^(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)*"
@@ -63,8 +64,8 @@ class SecretEntry(BaseModel):
 
     host: str | None = Field(default=None, max_length=253, pattern=HOST_PATTERN)
     auth_variable: EnvironmentVariable | None = None
-    auth_header: HeaderName = BEARER_HEADER
-    auth_prefix: str = BEARER_PREFIX
+    auth_header: HeaderName = catalog.BEARER_HEADER
+    auth_prefix: str = catalog.BEARER_PREFIX
     value: SecretValue | None = None
     issuer: SecretIssuer | None = None
 
@@ -81,7 +82,10 @@ class SecretEntry(BaseModel):
         if bool(self.value) == bool(self.issuer):
             raise ValueError("provide exactly one of value or issuer")
 
-        custom = SERVICE_FIELDS & self.model_fields_set and self.host not in BUILT_IN_HOSTS
+        custom = (
+            catalog.SERVICE_FIELDS & self.model_fields_set
+            and self.host not in catalog.BUILT_IN_HOSTS
+        )
         if custom and not (self.host and self.auth_variable):
             raise ValueError("a custom service needs host and auth_variable")
         return self
@@ -89,12 +93,30 @@ class SecretEntry(BaseModel):
     def to_storage(self) -> dict[str, Any]:
         # A built-in host carries the whole service, so the entry keeps only the host.
         entry: dict[str, Any] = {}
-        if self.host in BUILT_IN_HOSTS:
+        if self.host in catalog.BUILT_IN_HOSTS:
             entry = {"host": self.host}
         elif self.host:
-            entry = self.model_dump(include=set(SERVICE_FIELDS))
+            entry = self.model_dump(include=set(catalog.SERVICE_FIELDS))
         if self.value:
             entry["value"] = self.value.get_secret_value()
         elif self.issuer:
             entry["issuer"] = self.issuer.to_storage()
         return entry
+
+
+def reject_unknown_secret_services(secrets: dict[str, SecretEntry]) -> dict[str, SecretEntry]:
+    variables: dict[str, str] = {}
+    for name, registration in secrets.items():
+        if not re.fullmatch(SECRET_NAME_PATTERN, name):
+            raise ValueError(f"invalid secret service name {name!r}")
+        if not registration.host and name not in catalog.CATALOG:
+            raise ValueError(f"unknown secret service {name!r}")
+        # Two entries that resolve to one service would overwrite each other's variable.
+        variable = catalog.service(name, registration.to_storage()).auth_variable
+        if variable in variables:
+            raise ValueError(
+                f"secret services {variables[variable]!r} and {name!r} share the "
+                f"variable {variable}"
+            )
+        variables[variable] = name
+    return secrets

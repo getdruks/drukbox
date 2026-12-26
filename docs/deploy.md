@@ -158,6 +158,10 @@ boundary.
 Containers do not join a tailnet and have no `internal_ssh_host`. One
 drukbox can serve tailnet VMs and Docker containers together.
 
+Docker publishes the port of a [host that runs a service](api.md#a-host-that-runs-a-service)
+on a random port at `DOCKER_SSH_HOST` too. Such a host has no SSH key, so
+the service checks its own callers.
+
 This provider is for local development and demos, not production: it
 talks to the host's Docker daemon, and granting drukbox access to that
 socket is host-root-equivalent. Do not expose a docker-backed drukbox to
@@ -522,14 +526,17 @@ Remote callers refresh a secret with
 `POST /hosts/{host_id}/secrets/{service}/refresh` on the API, with the token
 of the host's service account or an admin key. They never connect to the
 exchange. The API reads the public CA certificate from the
-shared volume and gives it to each sandbox with secrets.
+shared volume and gives it to each sandbox with secrets or with
+`accepts_secrets`.
 
 A sandbox with secrets gets the certificate in `SECRETS_PROXY_CA`, base64,
 and installs it at boot with `update-ca-certificates`. `SSL_CERT_FILE`,
 `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`, and `NODE_EXTRA_CA_CERTS` point curl,
 Python, and Node at it. A sandbox with a `github` secret gets the placeholder
 in `GH_TOKEN`, git pointed at gh, and SSH remotes rewritten to HTTPS. That
-sandbox needs `git` and `gh`. The docker sandbox image has both. Keep
+sandbox needs `git` and `gh`. The docker sandbox image has both. A
+[host that runs a service](api.md#a-host-that-runs-a-service) gets the same
+variables, and its image installs the certificate itself. Keep
 `flow_detail` at `1` or below. A
 higher level prints request headers, and after the swap those carry the
 real credential. Real credentials exist in three places only. They are
@@ -581,7 +588,8 @@ exchange process must reach the issuer URL, over plain HTTP inside the
 deployment or HTTPS outside it. On docker-sbx the API process
 fetches it once at provisioning, since sbx holds the value. The exchange
 process pushes a fresh one before it expires, and logs each push. A pool host
-takes no secrets: a request with secrets always provisions a new sandbox.
+takes no secrets: a request with secrets or with `accepts_secrets` always
+provisions a new sandbox.
 
 ## Verify
 
@@ -644,7 +652,7 @@ Secrets exchange:
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `SECRETS_PROXY_URL` | — | Proxy a sandbox sends its HTTPS through. Required to create a host with secrets on every provider but docker-sbx. |
+| `SECRETS_PROXY_URL` | — | Proxy a sandbox sends its HTTPS through. Required to create a host with secrets on every provider but docker-sbx, and a host with `accepts_secrets`. |
 | `SECRETS_PROXY_CA_FILE` | — | Path of the proxy's public CA certificate, from the proxy's volume. Required with `SECRETS_PROXY_URL`. |
 | `SECRETS_EXCHANGE_BIND_HOST` | `127.0.0.1` | Loopback listener for the exchange. The API reads it to reach the exchange. |
 | `SECRETS_EXCHANGE_PORT` | `8781` | Port the exchange process listens on. The API reads it to reach the exchange. |
@@ -775,9 +783,10 @@ Docker provider:
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `DOCKER_DEFAULT_IMAGE` | `ghcr.io/getdruks/drukbox/sandbox:latest` | Sandbox image with sshd, git, and gh; auto-pulled. Build `images/local/Dockerfile` to customize. |
-| `DOCKER_SSH_HOST` | `127.0.0.1` | Daemon host address where Docker publishes sshd and callers dial it. |
+| `DOCKER_SSH_HOST` | `127.0.0.1` | Daemon host address where Docker publishes sshd, and the port of a service, and callers dial it. |
 | `DOCKER_SSH_USERNAME` | `root` | In-container user callers SSH as. The entrypoint seeds its `authorized_keys`; a derived image adds the user. |
 | `DOCKER_BOOTSTRAP_SSH_TIMEOUT_SECONDS` | `30.0` | ssh-keyscan retry budget for a fresh container. |
+| `DOCKER_SERVICE_READY_TIMEOUT_SECONDS` | `60.0` | How long the service of a new host may take to answer its health path. |
 | `DOCKER_PUBLIC_EGRESS_ALLOW` | empty | The one private address that a host with `egress: public` may reach, as `ip:port`. An IPv4 address, not a host name. See [Hosts with public egress](#hosts-with-public-egress). |
 
 Mount the local daemon socket

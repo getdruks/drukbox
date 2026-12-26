@@ -19,7 +19,7 @@ def _settings(**overrides: Any) -> DockerSettings:
 def _api_mock() -> MagicMock:
     api = MagicMock()
     api.run_container = AsyncMock(return_value="container-id")
-    api.published_ssh_port = AsyncMock(return_value=49160)
+    api.published_port = AsyncMock(return_value=49160)
     api.remove_container = AsyncMock()
     api.build_image = MagicMock()
     api.remove_image = AsyncMock()
@@ -116,7 +116,7 @@ async def test_create_vm_rejects_caller_env_that_collides_with_reserved_keys(key
 @pytest.mark.asyncio
 async def test_create_vm_removes_container_when_port_lookup_fails():
     api = _api_mock()
-    api.published_ssh_port.side_effect = docker_exceptions.DockerTransportError("no port")
+    api.published_port.side_effect = docker_exceptions.DockerTransportError("no port")
     provider = DockerProvider(api, _settings())
 
     with pytest.raises(provider_exceptions.ProviderTransportError):
@@ -130,7 +130,7 @@ async def test_create_vm_port_lookup_error_survives_failed_cleanup():
     # see the original provider_exceptions.ProviderTransportError, not the Docker-specific cleanup
     # exception leaking past the adapter boundary.
     api = _api_mock()
-    api.published_ssh_port.side_effect = docker_exceptions.DockerTransportError("no port")
+    api.published_port.side_effect = docker_exceptions.DockerTransportError("no port")
     api.remove_container.side_effect = docker_exceptions.DockerTransportError("cleanup failed")
     provider = DockerProvider(api, _settings())
 
@@ -285,3 +285,35 @@ async def test_create_vm_removes_a_public_host_whose_rules_did_not_load():
 def test_settings_reject_a_public_egress_allow_that_is_not_an_address_and_a_port(allow: str):
     with pytest.raises(ValidationError):
         _settings(public_egress_allow=allow)
+
+
+@pytest.mark.asyncio
+async def test_create_service_starts_no_ssh_box_and_returns_the_http_address():
+    api = _api_mock()
+    provider = DockerProvider(api, _settings(ssh_host="100.64.0.10"))
+
+    result = await provider.create_service(
+        name="sb-test", image="app:1", env={"APP_MODE": "box"}, command=["app", "serve"], port=8000
+    )
+
+    run_kwargs = api.run_container.await_args.kwargs
+    assert run_kwargs["env"] == {"APP_MODE": "box"}
+    assert run_kwargs["command"] == ["app", "serve"]
+    assert run_kwargs["port"] == 8000
+    api.published_port.assert_awaited_once_with("sb-test", 8000)
+    assert (result.http_host, result.http_port) == ("100.64.0.10", 49160)
+    assert (result.ssh_host, result.ssh_username, result.private_key) == ("", "", None)
+
+
+@pytest.mark.asyncio
+async def test_create_service_removes_a_container_that_published_no_port():
+    api = _api_mock()
+    api.published_port.side_effect = docker_exceptions.DockerTransportError("published no port")
+    provider = DockerProvider(api, _settings())
+
+    with pytest.raises(provider_exceptions.ProviderTransportError, match="published no port"):
+        await provider.create_service(
+            name="sb-test", image="app:1", env={}, command=["app"], port=8000
+        )
+
+    api.remove_container.assert_awaited_once_with("sb-test")

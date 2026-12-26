@@ -15,7 +15,6 @@ from hosts.exceptions import ProvisioningFailedError
 from hosts.models import Host, HostStatus
 from hosts.service import HostService, utc_now
 from hosts.tests.conftest import StubVMProvider
-from providers.base import VMCreateResult
 from providers.capabilities import SecretInjectionCapability
 from providers.exceptions import ProviderTransportError
 from secrets_exchange.secrets import IssuerRefusedError
@@ -63,25 +62,6 @@ def settings(monkeypatch: pytest.MonkeyPatch) -> Generator[Settings, None, None]
     get_settings.cache_clear()
     yield get_settings()
     get_settings.cache_clear()
-
-
-@pytest.fixture
-def create_vm(monkeypatch: pytest.MonkeyPatch, stub_provider: StubVMProvider) -> AsyncMock:
-    create_vm = AsyncMock(
-        return_value=VMCreateResult(
-            provider_id="sb-x",
-            name="sb-x",
-            ssh_port=22,
-            ssh_username="stub",
-            ssh_host="203.0.113.1",
-        )
-    )
-    monkeypatch.setattr(stub_provider, "create_vm", create_vm)
-    monkeypatch.setattr(
-        "hosts.service.HostService.scan_known_hosts",
-        AsyncMock(return_value=b"203.0.113.1 ssh-ed25519 AAAA\n"),
-    )
-    return create_vm
 
 
 async def test_host_secrets_are_ciphertext_at_rest_and_decrypt_on_read() -> None:

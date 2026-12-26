@@ -3,6 +3,7 @@
 import uuid
 from unittest.mock import AsyncMock
 
+import pytest
 from sqlalchemy import func, select
 
 from core.database import async_session_factory
@@ -47,15 +48,14 @@ async def test_create_host_refuses_public_egress_on_a_provider_without_it(client
     assert await _host_count() == 0
 
 
-async def test_create_host_refuses_secrets_with_public_egress(client):
+@pytest.mark.parametrize(
+    "secrets", [{"secrets": {"anthropic": {"value": "sk-ant-real"}}}, {"accepts_secrets": True}]
+)
+async def test_create_host_refuses_secrets_with_public_egress(client, secrets):
     response = await client.post(
         "/hosts",
         headers={"Authorization": "Bearer service-token"},
-        json={
-            "provider": "docker",
-            "egress": "public",
-            "secrets": {"anthropic": {"value": "sk-ant-real"}},
-        },
+        json={"provider": "docker", "egress": "public", **secrets},
     )
 
     assert response.status_code == 400

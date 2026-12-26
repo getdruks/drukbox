@@ -50,10 +50,12 @@ it.
 - `POST /hosts` · `GET /hosts` · `GET /hosts/{id}` ·
   `POST /hosts/{id}/renew` · `DELETE /hosts/{id}`
 - `GET /hosts/deleted?since=<ISO time>&until=<ISO time>` — the hosts deleted in a window
+- `GET /hosts/{id}/service` — the service of a host and where its port is published
 - `POST /templates` · `GET /templates` · `GET /templates/{id}` ·
   `DELETE /templates/{id}`
 - `POST /http-proxies` · `DELETE /http-proxies/{name}` ·
   `POST|DELETE /http-proxies/{name}/hosts/{host_id}`
+- `POST /hosts/{host_id}/secrets` — add secrets to a running host
 - `POST /hosts/{host_id}/secrets/{service}/refresh` — refresh one secret
 - `GET /doctor` — read-only dependency diagnostics
 - `GET /healthz` — unauthenticated liveness probe
@@ -96,6 +98,89 @@ listens on a private address. A `public` request never claims a warm host. The
 response carries `egress`, so a caller can confirm what it got. See
 [Hosts with public egress](deploy.md#hosts-with-public-egress).
 
+## A host that runs a service
+
+`POST /hosts` takes `service`. Such a host is one command with one HTTP port.
+It runs no sshd, so no caller reaches it over SSH.
+
+```json
+{
+  "image": "ghcr.io/example/app:1.2.0",
+  "env": {"APP_MODE": "box"},
+  "expires_at": null,
+  "service": {
+    "command": ["app", "serve", "--host", "0.0.0.0", "--port", "8000"],
+    "port": 8000,
+    "health_path": "/health"
+  }
+}
+```
+
+- `command` runs in the container, in place of the command of the image. The
+  entrypoint of the image stays. The command must listen on all addresses of
+  the container: a command that listens on `127.0.0.1` is not reachable
+  through the published port.
+- `port` is the TCP port that the command listens on in the container.
+- `health_path` starts with `/` and is a path only, with no query and no
+  fragment. Drukbox sends a `GET` to it until it answers
+  `200`, and the host is `active` only then. A service that does not answer
+  within `DOCKER_SERVICE_READY_TIMEOUT_SECONDS` fails the host, and
+  `last_error` gives the last answer. A command that stopped gives its exit
+  code and the end of its log.
+
+The request names an `image`: `422` with none, and so with a `template`. The
+docker provider alone offers `service`. For another provider the answer is
+`400` before any host or VM exists. `service` with `egress: public` is
+refused with `400` as well. The `env` of such a host is the
+environment of its container, so a value can hold a `#` or a quote.
+
+Such a host can hold `secrets`. Its container starts with the placeholder
+of each secret in the variable of its entry, and with the variables of a
+sandbox with secrets: `HTTPS_PROXY`, `https_proxy`, `NO_PROXY`,
+`SECRETS_PROXY_CA`, `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`
+and `NODE_EXTRA_CA_CERTS`. These win over the `env` of the request, so an
+`HTTPS_PROXY` or a `NO_PROXY` of the caller is lost. A host with no secret
+and without `accepts_secrets` gets none of them. With a secret, the HTTPS of
+the container goes through the
+[secrets proxy](deploy.md#the-secrets-exchange-and-the-secrets-proxy), but
+for the names in `NO_PROXY`. Drukbox runs no code in the container, so the
+entrypoint of the image installs the certificate of the proxy before the
+command starts:
+
+1. When `SECRETS_PROXY_CA` is set, decode it from base64 and write it to
+   `/usr/local/share/ca-certificates/drukbox.crt`.
+2. Run `update-ca-certificates`, so that the bundle at
+   `/etc/ssl/certs/ca-certificates.crt` holds it.
+3. Stop when one of the two fails.
+
+The entrypoint needs root for these steps, `base64`, and the package
+`ca-certificates`. An image that skips them fails each HTTPS call to a host
+name with a registered secret or a route, on the certificate. The trust
+variables point to the bundle at that path, so a client that reads one of
+them and finds no file there, as httpx does, fails each HTTPS call. A client
+that does not read `HTTPS_PROXY` sends the placeholder to the upstream. Drukbox
+does not set up git for a `github` secret in such a host: the image does
+that too.
+
+The response of the host has the fields of each host and none for the
+service. `external_ssh_host`, `ssh_username` and `known_hosts` are empty, and
+`private_key` is null. `GET /hosts/{id}/service` answers the service and where
+its port is published:
+
+```json
+{
+  "command": ["app", "serve", "--host", "0.0.0.0", "--port", "8000"],
+  "port": 8000,
+  "health_path": "/health",
+  "http_host": "127.0.0.1",
+  "http_port": 49213
+}
+```
+
+`http_host` is `DOCKER_SSH_HOST`. The route answers `404` for a host with no
+service. `command` is in this answer, so put no secret in it. Drukbox does
+not start a service again that stopped: delete the host and make a new one.
+
 `POST /hosts` returns `503` with `CAPACITY` and `Retry-After` when the
 provider has `HOST_LIMITS` live hosts, or when the caller's service account
 has as many live hosts on the provider as its host limits allow. The limits
@@ -126,6 +211,67 @@ an admin key. The API sends no `Authorization` header to the exchange.
 - `409` with `SECRET_STATIC`: The secret has a static value.
 - `503` with `SECRET_REFRESH` and `Retry-After`: The exchange did not
   answer, or the issuer or provider did not supply a value.
+
+## Add secrets to a running host
+
+A host gets its secrets at its start. A host that was made with
+`accepts_secrets: true` can get more while it runs. It starts with the
+variables of the secrets proxy, with or without `secrets`, so its HTTPS goes
+through the proxy from its start. `accepts_secrets` is refused with `400` for
+a host with `egress: public` and on a provider that holds the value of a
+secret, and with `409` `SECRETS_PROXY_NOT_CONFIGURED` when no proxy is set.
+The entrypoint of the image of a
+[host that runs a service](#a-host-that-runs-a-service) must install the
+certificate of the proxy also when the host starts with no secret.
+
+`POST /hosts/{host_id}/secrets` takes `secrets`, with the mapping and the
+rules of `secrets` in `POST /hosts`:
+
+```json
+{
+  "secrets": {
+    "mail-7f3a": {
+      "host": "mail.example.com",
+      "auth_variable": "MAIL_7F3A_TOKEN",
+      "issuer": {
+        "url": "https://issuer.example/tokens/7f3a",
+        "headers": {"Authorization": "Bearer …"},
+        "refresh": "45m"
+      }
+    }
+  }
+}
+```
+
+The answer is `201` with the placeholder of each name:
+
+```json
+{"mail-7f3a": "drk.<host id>.mail-7f3a.<random>"}
+```
+
+Drukbox stores the entries and changes nothing in the host: it writes no
+variable, and nothing starts again. The caller carries each placeholder to
+the code in the host, which sends it as the credential of a request to the
+host name of the secret. The placeholder is in this answer only. Drukbox
+keeps its fingerprint, so an answer that the caller did not get cannot be
+asked for again: add the secret under a new name. The request stores all its
+entries or none. The caller sends the token of the host's service account or
+an admin key.
+
+- `404` with `NOT_FOUND`: The host does not exist, or it belongs to another
+  service account.
+- `409` with `SECRETS_NOT_ACCEPTED`: The host was made without
+  `accepts_secrets`.
+- `409` with `SECRET_EXISTS`: The host already holds a secret of one of the
+  names. No entry is replaced.
+- `409` with `HOST_STATE`: The host is not `active`.
+- `422`: A name or an entry is not valid, or `secrets` is empty.
+
+The proxy reads the host names of all secrets at most every 5 seconds, and it
+decides for each new connection whether it ends the TLS. So a secret whose
+host name no host held before works on a connection that the client opens
+after that. On a connection that was open before, the upstream gets the
+placeholder.
 
 ## The secrets exchange
 

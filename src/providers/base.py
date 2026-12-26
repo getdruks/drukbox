@@ -13,6 +13,7 @@ from providers.exceptions import ProviderTransportError
 class VMCreateResult:
     provider_id: str
     name: str
+    # Empty for a host that runs a service: it has no sshd.
     ssh_username: str
     # Empty when the VM has no address of its own.
     ssh_host: str = ""
@@ -20,6 +21,9 @@ class VMCreateResult:
     private_key: str | None = None
     # The gateway authenticates callers with it.
     public_key: str | None = None
+    # Where the port of a service is published. None for each other host.
+    http_host: str | None = None
+    http_port: int | None = None
 
 
 class TerminalSize(NamedTuple):
