@@ -242,7 +242,11 @@ class Swap:
         # carries the pinned upstream, so the name comes from the connection.
         tunnel_host = flow.server_conn.sni or ""
         route = self.routes.get(tunnel_host)
-        if route and not route.serves(flow.request.path):
+        if not route and flow.request.host in self.routes:
+            # The request came with no tunnel, so no path was checked, and
+            # server_connect pins the name to the upstream on loopback.
+            flow.response = http.Response.make(403, b"destination refused\n")
+        elif route and not route.serves(flow.request.path):
             flow.response = http.Response.make(404, b"not found\n")
         elif route or flow.request.scheme == "https":
             found = [

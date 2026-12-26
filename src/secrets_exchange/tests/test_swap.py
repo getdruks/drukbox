@@ -749,13 +749,21 @@ async def test_a_routed_request_outside_the_path_answers_404_unsent(swap: Module
     assert exchange.asked == []
 
 
-async def test_plain_http_to_a_route_name_is_refused(swap: ModuleType) -> None:
-    addon = _routed(swap, FakeExchange(swap, set(), {}))
-    flow = _flow("http", "druks.internal", {})
+@pytest.mark.parametrize("scheme", ["http", "https"])
+async def test_a_request_to_a_route_name_without_a_tunnel_is_refused(
+    swap: ModuleType, scheme: str
+) -> None:
+    exchange = FakeExchange(swap, {"druks.internal"}, {})
+    addon = _routed(swap, exchange)
+    addon.resolve = AsyncMock(return_value={ipaddress.ip_address("93.184.216.34")})
+    flow = _flow("http", "druks.internal", {"Authorization": f"Bearer {PLACEHOLDER}"})
+    flow.request.scheme = scheme
 
     await addon.requestheaders(flow)
 
     assert flow.response.status_code == 403
+    assert flow.request.stream is False
+    assert exchange.asked == []
 
 
 def test_responses_stream(swap: ModuleType) -> None:
