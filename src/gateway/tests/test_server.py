@@ -451,15 +451,32 @@ async def test_gateway_shares_one_tunnel_and_closes_it_with_the_caller(
     await asyncio.wait_for(tunnel.wait_closed(), 5)
 
 
+async def test_gateway_opens_a_new_tunnel_after_one_closes(
+    forwarding_caller, sandbox_provider, loopback_service
+):
+    _, writer = await forwarding_caller.open_connection("localhost", loopback_service)
+    writer.close()
+    sandbox_provider.tunnels[0].close()
+    await sandbox_provider.tunnels[0].wait_closed()
+
+    reader, writer = await forwarding_caller.open_connection("localhost", loopback_service)
+    writer.write_eof()
+
+    assert await reader.read() == hashlib.sha256(b"").digest()
+    assert len(sandbox_provider.tunnels) == 2
+
+
 async def test_gateway_fails_only_the_channel_when_the_tunnel_fails_to_open(
-    forwarding_caller, sandbox_provider
+    forwarding_caller, sandbox_provider, loopback_service, monkeypatch
 ):
     async def refuse(name):
         raise ProviderTransportError("sandboxd is not running")
 
-    sandbox_provider.open_gateway_tunnel = refuse
-    with pytest.raises(asyncssh.ChannelOpenError) as refusal:
-        await forwarding_caller.open_connection("127.0.0.1", 80)
+    with monkeypatch.context() as patch:
+        patch.setattr(sandbox_provider, "open_gateway_tunnel", refuse)
+        with pytest.raises(asyncssh.ChannelOpenError) as refusal:
+            await forwarding_caller.open_connection("127.0.0.1", 80)
 
     assert refusal.value.code == OPEN_CONNECT_FAILED
     assert (await forwarding_caller.run("true", input="\n")).exit_status == 7
+    await forwarding_caller.open_connection("127.0.0.1", loopback_service)
