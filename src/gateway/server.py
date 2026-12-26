@@ -22,6 +22,10 @@ logger = logging.getLogger(__name__)
 
 _RECEIVE_CHUNK_BYTES = 32768
 
+# Seconds between the questions to a silent caller. The connection closes when
+# three get no answer, so a dead network does not keep a sandbox awake.
+_KEEPALIVE_INTERVAL = 30.0
+
 # IPv6 loopback does not reach the sandbox, so only IPv4 names are allowed.
 _LOOPBACK = frozenset({"127.0.0.1", "localhost"})
 
@@ -157,6 +161,11 @@ async def _bridge(process: asyncssh.SSHServerProcess) -> None:
     # thus it gets a cancel, not a wait.
     input_pump = asyncio.create_task(_pump_channel_to_process(process, sandbox_process))
     stderr_pump = asyncio.create_task(_pump_stderr_to_channel(process, sandbox_process))
+    pumps = [input_pump, stderr_pump]
+    if terminal:
+        # As with sshd, a terminal ends with its caller. A command without one
+        # runs to its end.
+        pumps.append(asyncio.create_task(_close_with_channel(process, sandbox_process)))
     try:
         while data := await sandbox_process.receive(_RECEIVE_CHUNK_BYTES):
             process.stdout.write(data)
@@ -168,12 +177,20 @@ async def _bridge(process: asyncssh.SSHServerProcess) -> None:
         # the other sessions on it.
         logger.info("gateway: caller left host=%s", host.name)
     finally:
-        input_pump.cancel()
-        stderr_pump.cancel()
+        for pump in pumps:
+            pump.cancel()
         # A pump that failed must not stop the close below.
-        await asyncio.gather(input_pump, stderr_pump, return_exceptions=True)
+        await asyncio.gather(*pumps, return_exceptions=True)
         await sandbox_process.aclose()
         logger.info("gateway: session closed host=%s", host.name)
+
+
+async def _close_with_channel(
+    process: asyncssh.SSHServerProcess,
+    sandbox_process: SandboxProcess,
+) -> None:
+    await process.channel.wait_closed()
+    await sandbox_process.aclose()
 
 
 async def _pump_stderr_to_channel(
@@ -238,6 +255,7 @@ async def start(settings: GatewaySettings) -> asyncssh.SSHAcceptor:
         sftp_factory=_open_sftp,
         agent_forwarding=False,
         x11_forwarding=False,
+        keepalive_interval=_KEEPALIVE_INTERVAL,
     )
     logger.info("gateway: listening on %s:%d", settings.bind_host, settings.ssh_port)
     return server

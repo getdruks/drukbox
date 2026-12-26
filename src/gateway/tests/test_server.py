@@ -53,7 +53,9 @@ class FakeProcess(SandboxProcess):
             self._caller_done.set()
 
     def send_eof(self) -> None:
-        self._caller_done.set()
+        # A PTY has no end-of-input signal.
+        if not self.terminal:
+            self._caller_done.set()
 
     def resize(self, size: TerminalSize) -> None:
         self.terminal = size
@@ -369,6 +371,41 @@ async def test_gateway_closes_the_process_of_a_caller_that_drops_the_connection(
     forwarding_caller.abort()
 
     await asyncio.wait_for(FakeProcess.opened[-1].closed.wait(), 5)
+
+
+async def test_gateway_closes_an_idle_terminal_when_the_caller_leaves(forwarding_caller):
+    session = await forwarding_caller.create_process(term_type="xterm")
+    await session.stdout.readexactly(len("ran:shell"))
+
+    session.close()
+
+    await asyncio.wait_for(FakeProcess.opened[-1].closed.wait(), 5)
+
+
+async def test_gateway_closes_a_terminal_whose_caller_stops_answering(
+    gateway_settings, fake_provider, monkeypatch
+):
+    monkeypatch.setattr(gateway_server, "_KEEPALIVE_INTERVAL", 0.05)
+    caller_key = asyncssh.generate_private_key("ssh-ed25519")
+    await insert_active_host("sb-silent", caller_key.export_public_key().decode())
+    server = await gateway_server.start(gateway_settings)
+    connection = await asyncssh.connect(
+        "127.0.0.1",
+        server.get_port(),
+        username="sb-silent",
+        client_keys=[caller_key],
+        known_hosts=None,
+    )
+    try:
+        session = await connection.create_process(term_type="xterm")
+        await session.stdout.readexactly(len("ran:shell"))
+        assert connection._transport
+        connection._transport.pause_reading()
+
+        await asyncio.wait_for(fake_provider.opened[0].closed.wait(), 5)
+    finally:
+        connection.abort()
+        server.close()
 
 
 async def test_gateway_keeps_the_connection_when_a_caller_leaves_one_session(forwarding_caller):
