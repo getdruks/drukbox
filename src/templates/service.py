@@ -1,3 +1,4 @@
+import contextlib
 import hashlib
 import logging
 import uuid
@@ -209,6 +210,29 @@ class TemplateService:
                     template.provider,
                 )
 
+        # The janitor visits only the providers that have a template, and this one
+        # can be the last.
+        await self.delete_abandoned_builders(template.provider)
         await self.session.delete(template)
         await self.session.commit()
         return True
+
+    async def delete_abandoned_builders(self, provider: str) -> None:
+        """A build whose process died leaves its builder at the provider, billed. With
+        no build of a provider in flight, every builder it has is one of those."""
+        vm = get_vm_provider(provider)
+        # The builders come first: one that a build makes after the check below
+        # is not among them.
+        builders = await resolve_capability(vm, TemplateCapability).find_builders()
+        building = await self.session.scalar(
+            select(Template.id)
+            .where(Template.provider == provider)
+            .where(Template.status == TemplateStatus.BUILDING.value)
+            .limit(1)
+        )
+        if building:
+            return
+        for builder in builders:
+            with contextlib.suppress(ProviderNotFoundError):
+                await vm.delete_vm(builder)
+                logger.info("deleted abandoned builder: provider=%s builder=%s", provider, builder)

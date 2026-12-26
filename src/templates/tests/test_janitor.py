@@ -2,6 +2,8 @@ from datetime import timedelta
 from typing import Any
 from unittest.mock import AsyncMock
 
+import pytest
+
 from core.database import async_session_factory
 from core.settings import get_settings
 from hosts.service import utc_now
@@ -119,6 +121,31 @@ async def test_janitor_deletes_builders_only_with_no_build_in_flight(
         await session.commit()
     await reap_templates()
     delete_builder.assert_awaited_once_with("builder-1")
+
+
+async def test_the_last_template_of_a_provider_takes_its_abandoned_builders_along(
+    template_provider, monkeypatch
+):
+    monkeypatch.setattr(template_provider, "find_builders", AsyncMock(return_value=["builder-1"]))
+    delete_builder = AsyncMock(side_effect=ProviderTransportError("no answer"))
+    monkeypatch.setattr(template_provider, "delete_vm", delete_builder)
+    template = await _create_template(
+        provider=template_provider.name,
+        status=TemplateStatus.FAILED,
+        age=timedelta(0),
+        name="last",
+    )
+
+    async with async_session_factory() as session:
+        with pytest.raises(ProviderTransportError):
+            await TemplateService(session).delete(template.id)
+    delete_builder.side_effect = None
+    async with async_session_factory() as session:
+        assert await TemplateService(session).delete(template.id)
+
+    assert delete_builder.await_count == 2
+    async with async_session_factory() as session:
+        assert not await session.get(Template, template.id)
 
 
 async def test_janitor_reaps_only_failed_templates_past_retention(template_provider):
