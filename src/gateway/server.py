@@ -163,13 +163,15 @@ async def _bridge(process: asyncssh.SSHServerProcess) -> None:
             await process.stdout.drain()
         await stderr_pump
         process.exit(await sandbox_process.wait())
+    except (OSError, asyncssh.DisconnectError):
+        # An error that leaves here closes the caller's whole connection, with
+        # the other sessions on it.
+        logger.info("gateway: caller left host=%s", host.name)
     finally:
         input_pump.cancel()
         stderr_pump.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await input_pump
-        with contextlib.suppress(asyncio.CancelledError):
-            await stderr_pump
+        # A pump that failed must not stop the close below.
+        await asyncio.gather(input_pump, stderr_pump, return_exceptions=True)
         await sandbox_process.aclose()
         logger.info("gateway: session closed host=%s", host.name)
 
@@ -193,8 +195,11 @@ async def _pump_channel_to_process(
         except asyncssh.TerminalSizeChanged as change:
             sandbox_process.resize(TerminalSize(columns=change.width, rows=change.height))
             continue
-        except asyncssh.BreakReceived:
+        except (asyncssh.BreakReceived, asyncssh.SignalReceived):
             continue
+        except (OSError, asyncssh.DisconnectError):
+            # A lost connection ends the input, as an EOF does.
+            data = b""
         if not data:
             sandbox_process.send_eof()
             return
