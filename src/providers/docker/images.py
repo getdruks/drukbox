@@ -5,11 +5,11 @@ import tarfile
 
 from core.settings import get_settings
 from providers.capabilities import RecordStep
-from providers.exceptions import ProviderNotFoundError, ProviderTransportError
+from providers.exceptions import ProviderNotFoundError
 from providers.setup_script import show_output
 
 from .api import DockerAPI
-from .exceptions import DockerImageNotFoundError, DockerProviderError
+from .exceptions import DockerImageNotFoundError
 
 
 def derive_image_name(
@@ -64,18 +64,15 @@ async def build_derived_image(
         repository=repository,
     )
     context_tar = create_build_context(base_image=base_image, setup_script=setup_script)
-    try:
-        await record_step("running setup script")
-        await show_output(docker.build_image(image, context_tar), record_step)
-        if settings.template_repository:
-            await record_step("pushing image")
-            await docker.push_image(
-                image,
-                username=settings.registry_username,
-                password=settings.registry_password.get_secret_value(),
-            )
-    except DockerProviderError as exc:
-        raise ProviderTransportError(str(exc)) from exc
+    await record_step("running setup script")
+    await show_output(docker.build_image(image, context_tar), record_step)
+    if settings.template_repository:
+        await record_step("pushing image")
+        await docker.push_image(
+            image,
+            username=settings.registry_username,
+            password=settings.registry_password.get_secret_value(),
+        )
     return image
 
 
@@ -84,5 +81,3 @@ async def remove_derived_image(docker: DockerAPI, image: str) -> None:
         await docker.remove_image(image)
     except DockerImageNotFoundError as exc:
         raise ProviderNotFoundError(f"docker image '{image}' was not found") from exc
-    except DockerProviderError as exc:
-        raise ProviderTransportError(str(exc)) from exc

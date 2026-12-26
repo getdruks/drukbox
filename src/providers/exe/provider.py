@@ -5,7 +5,6 @@ from providers import exceptions
 from providers.base import VMCreateResult, VMProvider
 from providers.capabilities import Egress, RecordStep, TemplateCapability
 from providers.docker.api import DockerAPI
-from providers.docker.exceptions import DockerProviderError
 from providers.docker.images import build_derived_image, remove_derived_image
 from providers.exe.api import ExeAPI
 from providers.exe.exceptions import (
@@ -90,18 +89,12 @@ class ExeProvider(VMProvider[ExeSettings], TemplateCapability):
         )
 
     async def delete_vm(self, name: str) -> None:
-        try:
-            await self.api.delete_vm(name)
-        except ExeVMNotFoundError as exc:
-            raise exceptions.ProviderNotFoundError(str(exc)) from exc
+        await self.api.delete_vm(name)
 
     async def refresh_base_image(self, image: str) -> str:
-        try:
-            return await self.docker.pull_image(
-                image, registry_auth=get_settings().get_registry_auth(image)
-            )
-        except DockerProviderError as exc:
-            raise exceptions.ProviderTransportError(str(exc)) from exc
+        return await self.docker.pull_image(
+            image, registry_auth=get_settings().get_registry_auth(image)
+        )
 
     async def build_template_image(
         self,
