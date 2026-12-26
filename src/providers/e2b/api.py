@@ -6,12 +6,7 @@ import httpx
 from e2b import AsyncSandbox, SandboxQuery
 from e2b import exceptions as errors
 
-from providers.exceptions import (
-    ProviderAuthError,
-    ProviderCommandError,
-    ProviderNotFoundError,
-    ProviderTransportError,
-)
+from providers import exceptions as provider_exceptions
 
 from .settings import E2BSettings
 
@@ -48,8 +43,16 @@ class E2BAPI:
                     timeout=120,
                     request_timeout=self.settings.api_timeout,
                 )
-        except ProviderCommandError:
-            raise ProviderCommandError("E2B sandbox bootstrap failed") from None
+        except provider_exceptions.ProviderCommandError:
+            raise provider_exceptions.ProviderCommandError("E2B sandbox bootstrap failed") from None
+        except provider_exceptions.ProviderError:
+            raise
+        except Exception as exc:
+            # When the connection drops, the SDK raises an error of its RPC client
+            # or a bare Exception.
+            raise provider_exceptions.ProviderTransportError(
+                f"E2B sandbox bootstrap failed: {type(exc).__name__}"
+            ) from None
 
     async def delete_sandbox(self, name: str, *, label: str) -> None:
         with self.request():
@@ -59,7 +62,9 @@ class E2BAPI:
                 request_timeout=self.settings.api_timeout,
             ).next_items()
             if not sandboxes:
-                raise ProviderNotFoundError(f"E2B sandbox {name!r} was not found")
+                raise provider_exceptions.ProviderNotFoundError(
+                    f"E2B sandbox {name!r} was not found"
+                )
             for sandbox in sandboxes:
                 await AsyncSandbox.kill(
                     sandbox.sandbox_id,
@@ -79,15 +84,17 @@ class E2BAPI:
         try:
             yield
         except errors.AuthenticationException:
-            raise ProviderAuthError("E2B API authentication failed") from None
+            raise provider_exceptions.ProviderAuthError("E2B API authentication failed") from None
         except errors.NotFoundException:
-            raise ProviderNotFoundError("E2B resource was not found") from None
+            raise provider_exceptions.ProviderNotFoundError("E2B resource was not found") from None
         except (
             errors.TimeoutException,
             errors.RateLimitException,
             errors.ServiceBusyException,
             httpx.RequestError,
         ):
-            raise ProviderTransportError("E2B request failed") from None
+            raise provider_exceptions.ProviderTransportError("E2B request failed") from None
         except errors.SandboxException as exc:
-            raise ProviderCommandError(f"E2B rejected the request: {exc}") from None
+            raise provider_exceptions.ProviderCommandError(
+                f"E2B rejected the request: {exc}"
+            ) from None

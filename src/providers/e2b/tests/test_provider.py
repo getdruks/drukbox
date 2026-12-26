@@ -7,12 +7,14 @@ from urllib.parse import parse_qs
 import httpx
 import pytest
 import respx
+from connectrpc.code import Code
+from connectrpc.errors import ConnectError
 from e2b import CommandExitException
 
+from providers import exceptions
 from providers.e2b.api import E2BAPI
 from providers.e2b.provider import E2BProvider
 from providers.e2b.settings import E2BSettings
-from providers.exceptions import ProviderAuthError, ProviderCommandError, ProviderNotFoundError
 
 BASE = "https://api.e2b.app"
 RUN = "e2b.sandbox_async.commands.command.Commands.run"
@@ -71,7 +73,7 @@ async def test_rejected_create_names_e2b_reason(provider: E2BProvider):
     respx.post(BASE + "/v2/sandboxes").respond(
         400, json={"code": 400, "message": "template 'missing' not found"}
     )
-    with pytest.raises(ProviderCommandError, match="template 'missing' not found"):
+    with pytest.raises(exceptions.ProviderCommandError, match="template 'missing' not found"):
         await provider.create_vm(name="sb-test", image="missing", setup_script="true")
 
 
@@ -81,7 +83,27 @@ async def test_failed_bootstrap_hides_output(provider: E2BProvider):
     failure = CommandExitException(stderr="secret", stdout="secret", exit_code=1, error=None)
     with (
         patch(RUN, new_callable=AsyncMock, side_effect=failure),
-        pytest.raises(ProviderCommandError) as error,
+        pytest.raises(exceptions.ProviderCommandError) as error,
+    ):
+        await provider.create_vm(name="sb-test", image="drukbox:v1", setup_script="true")
+    assert "secret" not in "".join(traceback.format_exception(error.value))
+
+
+@respx.mock
+@pytest.mark.parametrize(
+    "failure",
+    [
+        ConnectError(Code.UNAVAILABLE, "secret"),
+        Exception("Command ended without an end event: secret"),
+    ],
+)
+async def test_a_connection_lost_during_bootstrap_is_a_provider_error(
+    provider: E2BProvider, failure: Exception
+):
+    respx.post(BASE + "/v2/sandboxes").respond(201, json=SANDBOX)
+    with (
+        patch(RUN, new_callable=AsyncMock, side_effect=failure),
+        pytest.raises(exceptions.ProviderTransportError, match=type(failure).__name__) as error,
     ):
         await provider.create_vm(name="sb-test", image="drukbox:v1", setup_script="true")
     assert "secret" not in "".join(traceback.format_exception(error.value))
@@ -96,7 +118,7 @@ async def test_delete_kills_the_named_sandbox(provider: E2BProvider):
     assert parse_qs(metadata) == {"name": ["sb-test"], "managed-by": ["drukbox"]}
     assert kill.called
     listing.respond(200, json=[])
-    with pytest.raises(ProviderNotFoundError):
+    with pytest.raises(exceptions.ProviderNotFoundError):
         await provider.delete_vm("sb-test")
 
 
@@ -105,5 +127,5 @@ async def test_diagnose_checks_authentication(provider: E2BProvider):
     listing = respx.get(BASE + "/v2/sandboxes").respond(200, json=[])
     assert "authentication succeeded" in await provider.diagnose()
     listing.respond(401, json={"code": 401, "message": "invalid key"})
-    with pytest.raises(ProviderAuthError):
+    with pytest.raises(exceptions.ProviderAuthError):
         await provider.diagnose()
