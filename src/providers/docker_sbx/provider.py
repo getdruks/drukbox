@@ -12,7 +12,6 @@ from providers import environment
 from providers.base import VMCreateResult, VMProvider
 from providers.capabilities import Egress, RecordStep, TemplateCapability
 from providers.docker.api import DockerAPI
-from providers.docker.exceptions import DockerProviderError
 from providers.docker.images import build_derived_image
 from providers.exceptions import (
     ProviderCommandError,
@@ -110,12 +109,12 @@ class DockerSbxProvider(VMProvider[DockerSbxSettings], TemplateCapability):
                 memory=f"{memory_gb}g" if memory_gb else self.settings.memory,
             )
             await self.api.run_bootstrap(name, script)
-        except DockerSbxProviderError as exc:
+        except DockerSbxProviderError:
             # The CLI can fail after the daemon made the sandbox.
             with contextlib.suppress(DockerSbxProviderError):
                 await self.api.remove_sandbox(name)
             self._remove_sandbox_files(name)
-            raise ProviderTransportError(str(exc)) from exc
+            raise
 
         # Callers arrive through the gateway. The service fills the coordinates in.
         return VMCreateResult(
@@ -126,14 +125,13 @@ class DockerSbxProvider(VMProvider[DockerSbxSettings], TemplateCapability):
         )
 
     async def delete_vm(self, name: str) -> None:
+        # After any other failure the sandbox still runs on its workspace. The files
+        # and the row stay for a retry.
         try:
             await self.api.remove_sandbox(name)
         except DockerSbxNotFoundError as exc:
             self._remove_sandbox_files(name)
             raise ProviderNotFoundError(f"sandbox '{name}' was not found") from exc
-        except DockerSbxProviderError as exc:
-            # The sandbox still runs on its workspace. The row stays for a retry.
-            raise ProviderTransportError(str(exc)) from exc
 
         self._remove_sandbox_files(name)
 
@@ -167,7 +165,7 @@ class DockerSbxProvider(VMProvider[DockerSbxSettings], TemplateCapability):
                     await self.docker.save_image(image, archive)
                     await self.api.load_template(archive)
                 self._loaded_base_images.add(reference)
-        except (OSError, DockerProviderError, DockerSbxProviderError) as exc:
+        except OSError as exc:
             raise ProviderTransportError(str(exc)) from exc
         return reference
 
@@ -195,7 +193,7 @@ class DockerSbxProvider(VMProvider[DockerSbxSettings], TemplateCapability):
                 await record_step("loading into sbx")
                 await self.api.load_template(archive)
             await self.docker.remove_image(image)
-        except (OSError, DockerProviderError, DockerSbxProviderError) as exc:
+        except OSError as exc:
             raise ProviderTransportError(str(exc)) from exc
         return image
 
@@ -204,16 +202,12 @@ class DockerSbxProvider(VMProvider[DockerSbxSettings], TemplateCapability):
             await self.api.remove_template(image)
         except DockerSbxNotFoundError as exc:
             raise ProviderNotFoundError(f"sbx template '{image}' was not found") from exc
-        except DockerSbxProviderError as exc:
-            raise ProviderTransportError(str(exc)) from exc
 
     async def get_sleeping_vms(self) -> set[str]:
         # sandboxd stops a sandbox with no session and starts it on the next exec.
+        sandboxes = await self.api.sandboxes()
         try:
-            sandboxes = await self.api.sandboxes()
             return {sandbox["name"] for sandbox in sandboxes if sandbox["status"] == "stopped"}
-        except DockerSbxProviderError as exc:
-            raise ProviderTransportError(str(exc)) from exc
         except KeyError as exc:
             raise ProviderTransportError(f"sbx ls returned a sandbox without {exc}") from exc
 

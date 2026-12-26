@@ -106,18 +106,15 @@ class DockerProvider(
         if egress == capabilities.Egress.PUBLIC:
             # Without NET_RAW, root in the box cannot send a packet past the rules.
             dropped_capabilities = ("NET_RAW",)
-        try:
-            await self.api.run_container(
-                name=name,
-                image=image,
-                env=container_env,
-                labels=labels,
-                ssh_host=str(self.settings.ssh_host),
-                dropped_capabilities=dropped_capabilities,
-                registry_auth=get_settings().get_registry_auth(image),
-            )
-        except DockerProviderError as exc:
-            raise provider_exceptions.ProviderTransportError(str(exc)) from exc
+        await self.api.run_container(
+            name=name,
+            image=image,
+            env=container_env,
+            labels=labels,
+            ssh_host=str(self.settings.ssh_host),
+            dropped_capabilities=dropped_capabilities,
+            registry_auth=get_settings().get_registry_auth(image),
+        )
 
         try:
             if egress == capabilities.Egress.PUBLIC:
@@ -127,14 +124,13 @@ class DockerProvider(
                     allowed = f"ip daddr {address} tcp dport {port} accept"
                 await self.api.load_nftables_ruleset(name, _PUBLIC_EGRESS_RULESET % allowed)
             ssh_port = await self.api.published_ssh_port(name)
-        except DockerProviderError as exc:
+        except DockerProviderError:
             # Best-effort cleanup of the half-started container: a failure here
-            # must not mask the original error or leak a Docker-specific
-            # exception past the boundary. The janitor reaps it by name if this
-            # doesn't land.
+            # must not mask the original error. The janitor reaps it by name if
+            # this doesn't land.
             with contextlib.suppress(DockerProviderError):
                 await self.api.remove_container(name)
-            raise provider_exceptions.ProviderTransportError(str(exc)) from exc
+            raise
 
         return VMCreateResult(
             name=name,
@@ -151,16 +147,11 @@ class DockerProvider(
             raise provider_exceptions.ProviderNotFoundError(
                 f"docker container '{name}' was not found"
             ) from exc
-        except DockerProviderError as exc:
-            raise provider_exceptions.ProviderTransportError(str(exc)) from exc
 
     async def refresh_base_image(self, image: str) -> str:
-        try:
-            return await self.api.pull_image(
-                image, registry_auth=get_settings().get_registry_auth(image)
-            )
-        except DockerProviderError as exc:
-            raise provider_exceptions.ProviderTransportError(str(exc)) from exc
+        return await self.api.pull_image(
+            image, registry_auth=get_settings().get_registry_auth(image)
+        )
 
     async def build_template_image(
         self,

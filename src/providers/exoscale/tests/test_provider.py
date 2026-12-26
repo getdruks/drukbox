@@ -5,7 +5,7 @@ import pytest
 
 from providers.exceptions import ProviderNotFoundError, ProviderTransportError
 from providers.exoscale.api import ExoscaleAPI
-from providers.exoscale.exceptions import ExoscaleTransportError
+from providers.exoscale.exceptions import ExoscaleTransportError, ExoscaleVMNotFoundError
 from providers.exoscale.provider import ExoscaleProvider
 from providers.exoscale.settings import ExoscaleSettings
 
@@ -127,3 +127,11 @@ async def test_delete_vm_deletes_key_even_when_instance_already_gone():
         await provider.delete_vm("sb-test")
     api.delete_ssh_key.assert_awaited_once_with("drukbox-sb-test")
     api.delete_instance.assert_not_called()
+
+
+async def test_delete_vm_does_not_read_a_404_on_the_listing_as_a_missing_vm():
+    api = _api_mock()
+    api.find_instance_id_by_name.side_effect = ExoscaleVMNotFoundError("no such zone")
+
+    with pytest.raises(ProviderTransportError):
+        await ExoscaleProvider(api, _settings()).delete_vm("sb-test")

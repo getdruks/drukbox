@@ -7,10 +7,9 @@ from pathlib import Path
 from host_secrets.catalog import CATALOG, Service
 from host_secrets.placeholder import Placeholder
 from providers.capabilities import SecretInjectionCapability
-from providers.exceptions import ProviderCommandError, ProviderTransportError
+from providers.exceptions import ProviderCommandError
 
 from .api import SbxCLI
-from .exceptions import DockerSbxProviderError
 
 # sbx's own secret for these covers git and gh, under the name sbx gives it.
 # Every other entry is a custom secret on its hosts.
@@ -42,19 +41,16 @@ class SbxInjection(SecretInjectionCapability):
             raise ProviderCommandError(f"cannot make the secrets directory: {exc}") from exc
         path = self.write_value(vm, placeholder.service, value)
         command = f"cat {shlex.quote(str(path))}"
-        try:
-            if service in _NATIVE_SERVICES:
-                await self.api.set_secret(_NATIVE_SERVICES[service], sandbox=vm, command=command)
-            else:
-                await self.api.set_custom_secret(
-                    sandbox=vm,
-                    hosts=[upstream.host for upstream in service.upstreams],
-                    env=service.auth_variable,
-                    placeholder=str(placeholder),
-                    command=command,
-                )
-        except DockerSbxProviderError as exc:
-            raise ProviderTransportError(str(exc)) from exc
+        if service in _NATIVE_SERVICES:
+            await self.api.set_secret(_NATIVE_SERVICES[service], sandbox=vm, command=command)
+        else:
+            await self.api.set_custom_secret(
+                sandbox=vm,
+                hosts=[upstream.host for upstream in service.upstreams],
+                env=service.auth_variable,
+                placeholder=str(placeholder),
+                command=command,
+            )
         return {service.auth_variable: str(placeholder)}
 
     async def push_secret(self, *, vm: str, name: str, value: str) -> None:
@@ -64,13 +60,10 @@ class SbxInjection(SecretInjectionCapability):
     async def delete_secrets(self, *, vm: str) -> None:
         """sbx keeps a sandbox's secrets after the sandbox is removed, and
         answers a missing one with success, so this can run again."""
-        try:
-            for name in _NATIVE_SERVICES.values():
-                await self.api.remove_secret(name, sandbox=vm)
-            for placeholder in await self.api.custom_placeholders(sandbox=vm):
-                await self.api.remove_custom_secret(sandbox=vm, placeholder=placeholder)
-        except DockerSbxProviderError as exc:
-            raise ProviderTransportError(str(exc)) from exc
+        for name in _NATIVE_SERVICES.values():
+            await self.api.remove_secret(name, sandbox=vm)
+        for placeholder in await self.api.custom_placeholders(sandbox=vm):
+            await self.api.remove_custom_secret(sandbox=vm, placeholder=placeholder)
         try:
             shutil.rmtree(self.secrets_root / vm)
         except FileNotFoundError:
