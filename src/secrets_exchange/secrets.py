@@ -41,6 +41,12 @@ class IssuerUnavailableError(Exception):
     """No valid secret exists for the entry."""
 
 
+class Refusal(BaseModel):
+    """An issuer that refuses answers with this shape."""
+
+    detail: str
+
+
 class Secret(BaseModel):
     """An issuer answers with this shape."""
 
@@ -54,7 +60,7 @@ class Secret(BaseModel):
         try:
             response = await client.get(issuer["url"], headers=issuer["headers"])
             if response.is_client_error:
-                raise IssuerRefusedError(response.json()["detail"])
+                raise IssuerRefusedError(Refusal.model_validate(response.json()).detail)
             response.raise_for_status()
             secret = cls.model_validate(response.json())
         except httpx.LocalProtocolError:
@@ -66,7 +72,7 @@ class Secret(BaseModel):
             raise IssuerError(type(exc).__name__) from exc
         except json.JSONDecodeError:
             raise IssuerError("answer is not JSON") from None
-        except (KeyError, ValidationError):
+        except ValidationError:
             # The chain would carry the answer, and a token with it.
             raise IssuerError("answer has the wrong shape") from None
         if not secret.expires_at:

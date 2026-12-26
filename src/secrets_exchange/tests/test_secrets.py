@@ -73,6 +73,9 @@ async def test_the_issuer_expiry_wins_over_the_refresh_interval() -> None:
         {"json": {"value": "x", "expires_at": "2026-01-01T00:00:00"}},
         {"json": {"value": "x", "expires_at": "2020-01-01T00:00:00Z"}},
         {"text": "not json"},
+        {"status_code": 404, "json": []},
+        {"status_code": 404, "json": "Not Found"},
+        {"status_code": 422, "json": {"detail": [{"msg": "field required"}]}},
     ],
 )
 async def test_nothing_usable_and_nothing_held_is_unavailable_then_waits(secrets, answer) -> None:
