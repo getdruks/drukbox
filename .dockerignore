@@ -22,4 +22,3 @@ api-tests/test-results/
 *.pyc
 *.pyo
 *.log
-db.sqlite3

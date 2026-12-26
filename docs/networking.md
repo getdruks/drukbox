@@ -31,8 +31,9 @@ The bootstrap that joins the tailnet installs Tailscale from
 `https://tailscale.com/install.sh`, stable track, when the image lacks
 it. It downloads and runs the installer without `HTTPS_PROXY`, since
 the secrets proxy it names may be a tailnet address that the box
-reaches only after it joins. A template built for a provider on the
-tailnet already has Tailscale, so its hosts skip the install.
+reaches only after it joins. A Hetzner or Boat template built with its
+provider on the tailnet already has Tailscale, so its hosts skip the
+install.
 
 On AWS a host on the tailnet has no public surface at all: no keypair
 is imported, no security group is managed, and no public IP is
@@ -94,9 +95,11 @@ CIDR, not just a public `/32`.
 ## known_hosts
 
 The response's `known_hosts` field carries `ssh-keyscan`-style host
-key material, scanned against the preferred path (`internal_ssh_host`
-when present, else `external_ssh_host`) and keyed to whichever address
-was scanned.
+key material for each SSH address the host has: the tailnet name
+(`internal_ssh_host`) and `external_ssh_host`. Each entry is keyed to its
+address. Provisioning fails unless every address answers the scan. On a
+tailnet host that also has a public address, the scan of the public address
+goes over the public network.
 
 Off the tailnet, the first-time keyscan runs over the public
 network and carries the same TCP-session MITM window any first-time

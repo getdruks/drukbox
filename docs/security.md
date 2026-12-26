@@ -60,8 +60,8 @@ no rate limiting (see [Resource exhaustion](#resource-exhaustion)).
 How a caller reaches a sandbox, and the tradeoffs of each path, are
 covered in [Networking](networking.md). The security-relevant summary:
 
-- **Per-VM keys.** On AWS (off the tailnet), Hetzner, docker, and
-  docker-sbx, drukbox mints a fresh ed25519 keypair per VM, returns
+- **Per-VM keys.** On AWS (off the tailnet), Hetzner, Exoscale, Boat, docker,
+  and docker-sbx, drukbox mints a fresh ed25519 keypair per VM, returns
   the private half **once** in the create response, and never persists
   it — a later `GET /hosts/{id}` returns `private_key: null`. The key
   is the auth boundary; password auth is never enabled.
@@ -152,9 +152,10 @@ never stored.
 ## What `env` is and is not
 
 Caller `env` stays plaintext by design. It is ordinary configuration. Each
-provider writes it to `/etc/environment` on the VM, and PAM hands it to every
-session at login. No response echoes it. The schema rejects the reserved key
-`TAILSCALE_AUTHKEY`. It also rejects a value that PAM would change. PAM cuts a
+provider except exe.dev writes it to `/etc/environment` on the VM, and PAM
+hands it to every session at login. exe.dev gets it as `--env`, and the setup
+script writes it to `~/.bashrc`, which every bash session reads. No response
+echoes it. The schema rejects the reserved key `TAILSCALE_AUTHKEY`. It also rejects a value that PAM would change. PAM cuts a
 value at `#`, treats a quote as the start of a quoted value, and joins the
 next line after a trailing backslash. It also stops at a line of 8192 bytes
 and loses every entry after it. So a value must be printable ASCII without
@@ -208,10 +209,12 @@ in the layer that issues and fronts tokens.
 - An admin key can delete any host. A service account token can delete
   any host that it created or claimed. There is no second factor for
   destructive calls — the token is the boundary.
-- Drukbox opens no SSH session to a host and runs no sandbox code.
-  Everything past the returned SSH coordinates is the caller's
-  responsibility. It does open an SSH session to the builder of a Hetzner
-  or Boat template, to run the template's setup script.
+- Drukbox runs no sandbox code. Everything past the returned SSH
+  coordinates is the caller's responsibility. It opens an SSH session in two
+  cases only. It connects to the builder of a Hetzner or Boat template, to
+  run the template's setup script. For docker-sbx, the gateway opens an SSH
+  tunnel into the host for the caller's port forwarding; the caller's
+  sessions run through `sbx exec`.
 - Drukbox creates a Linux user only on Hetzner, when
   `HETZNER_SSH_USERNAME` is not `root`. That user has passwordless sudo.
 - `private_key` appearing once in the create response is intentional;

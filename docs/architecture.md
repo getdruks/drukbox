@@ -16,11 +16,13 @@ configuration and one adapter package, nothing else. Two rules keep
 that true:
 
 - **The contract stays thin.** The API hands back SSH coordinates and
-  `known_hosts` material, then stops. Drukbox opens no SSH session to a
-  host and does not own a runtime inside the VM. It creates a Linux user
-  only on Hetzner, when `HETZNER_SSH_USERNAME` is not `root`. Everything
-  past the SSH handshake is the caller's job. A template builder is the
-  one machine that Drukbox connects to over SSH.
+  `known_hosts` material, then stops. Drukbox does not own a runtime
+  inside the VM. It creates a Linux user only on Hetzner, when
+  `HETZNER_SSH_USERNAME` is not `root`. Everything past the SSH handshake
+  is the caller's job. Drukbox connects over SSH in two cases only. It
+  connects to a Hetzner or Boat template builder. For docker-sbx, the
+  gateway opens an SSH tunnel into the host for the caller's port
+  forwarding; the caller's sessions run through `sbx exec`.
 - **Provider knowledge stays in the provider package.** Each package
   carries the fixes for that provider's sharp edges (EC2's
   split-horizon DNS, exe.dev's command escaping, Tailscale's
@@ -31,8 +33,7 @@ that true:
 ```text
 hosts.api          HTTP request/response concerns only
 hosts.service      host lifecycle behavior (HostService)
-host_secrets.api   host secret registration concerns only
-host_secrets       built-in catalog, placeholders, delivery at provisioning
+host_secrets       built-in catalog, placeholders, request schemas
 secrets_exchange   the secrets exchange process behind the secrets proxy
 deploy/proxy       the secrets proxy addon and the Dockerfile of its image
 templates.api      template request/response concerns only
@@ -106,9 +107,12 @@ a provider into the contract?*
 
 `POST /hosts` provisions inline on the event loop and returns
 `201 Created` with the active host, or `502 Bad Gateway` with the row
-left in `error` state. When the issuer refuses a secret, the response is
-`422` with its reason, not `502`. A retry gets the same answer until a person
-acts. When the VM provider is unavailable for a moment, such as a `5xx` or a
+left in `error` state. On docker-sbx, drukbox fetches an issuer's value at
+create. When the issuer refuses it there, the response is `422`
+`ISSUER_REFUSED` with the issuer's reason, not `502`. A retry gets the same
+answer until a person acts. On the other providers the create returns `201`,
+and the proxy answers `403` with the reason when the sandbox uses the
+secret. When the VM provider is unavailable for a moment, such as a `5xx` or a
 dropped connection from exe.dev, the response is `503` with `Retry-After`. The
 caller asks again with the same `Idempotency-Key`, and a new host replaces the
 failed one. States live in `hosts.models.HostStatus`:
@@ -178,11 +182,8 @@ issuer refuses the secret, the sandbox gets `403` with the issuer's reason as
 plain text, which git prints to its user.
 A destination that resolves to a loopback, private, link-local, or metadata
 address is refused, so a sandbox cannot reach the exchange or the API through
-the proxy. The proxy can reach the private networks that
-`SECRETS_PROXY_PRIVATE_NETWORKS` names. A route in `SECRETS_PROXY_ROUTES`
-serves one path of a name from a loopback address. The proxy terminates TLS
-for the name, swaps the placeholder, and sends the request over plain HTTP to
-that address.
+the proxy. [Security](security.md#what-the-proxy-protects) gives the two
+exceptions, named private networks and loopback routes.
 Every connection goes to the address the proxy checked, and the
 upstream certificate is checked against the CONNECT host. A request whose
 `Host` differs from the CONNECT host is refused. On docker-sbx the sandbox gets only the placeholder. Drukbox puts
@@ -194,12 +195,15 @@ never reads the row's secrets, so a lost key cannot block a teardown. The
 janitor deletes an expired host through the same path.
 
 A template is a persistent provider image keyed by provider, requested base
-image, resolved base image reference, and setup-script hash. Each
-`POST /templates` pulls the base image. Docker Sandboxes also loads that image
-into its own store, once for each reference. Drukbox saves the immutable
-registry digest reference in the template record. An image that no registry
-holds is a local build, and its image ID is the reference. The API returns
-the requested name in `base_image`.
+image, resolved base image reference, and setup-script hash. Each provider
+resolves the reference at `POST /templates`, and drukbox saves it in the
+template record. exe, docker, and docker-sbx pull the base image and record
+its registry digest reference. An image that no registry holds is a local
+build, and its image ID is the reference. docker-sbx also loads the image
+into its own store, once for each reference. Hetzner records the id of the
+system image. Boat records the snapshot name and treats it as fixed, so a new
+save under the same name does not rebuild the template. The API returns the
+requested name in `base_image`.
 
 For example, `{"base_image":"sandbox:latest","setup_script":"echo ready"}`
 reuses a template only while the tag resolves to the same digest. A new digest
@@ -250,7 +254,7 @@ Two maintenance commands run as cron jobs from the same image:
 When the base digest or setup script changes, the old
 template ages out after its last lease. Pool members
 are warmed with the provider's default image and size, so a request that
-customizes its host — `image`, `env`, `template`, `instance_type`,
+customizes its host — `image`, `env`, `secrets`, `template`, `instance_type`,
 `disk_gb`, `cpu`, `memory_gb`, or a `public` `egress` — always provisions fresh
 instead of claiming a warm host.
 

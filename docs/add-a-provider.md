@@ -26,7 +26,9 @@ construction. Standard knobs every provider carries:
 - `default_image` — used when the caller omits `image`
 - `bootstrap_ssh_timeout_seconds` — ssh-keyscan retry budget tuned to
   the provider's boot time
-- `ssh_username` — the in-VM user callers SSH as
+- `ssh_username` — the in-VM user callers SSH as. Only for a provider whose
+  image lets the operator choose it; otherwise take it from the API or return
+  `root`
 
 ## 3. API client
 
@@ -50,6 +52,8 @@ Subclass `providers.base.VMProvider` and implement:
   populate `private_key` only if the provider mints per-VM key
   material (it is returned once and never persisted)
 - `delete_vm(name)` — raise `ProviderNotFoundError` for unknown VMs
+- `from_settings()` — classmethod that builds the provider from its settings;
+  the registry calls it as the factory
 - `diagnose() -> str` — one cheap, read-only call that proves auth and
   reachability (whoami / caller-identity class). Return a short detail
   string; raise on failure and let the orchestrator classify it
@@ -75,8 +79,8 @@ register_vm_provider(<Name>Provider)
 ```
 
 Add an import line in `src/providers/__init__.py`. If the provider
-needs optional dependencies, guard registration with
-`contextlib.suppress(ImportError)` and add an optional extra in
+needs optional dependencies, import the SDK in `try`/`except ImportError`,
+register in the `else` branch, and add an optional extra in
 `pyproject.toml` — mirror `providers/aws/__init__.py`. The Dockerfile
 installs `--all-extras`, so the shipped image carries every provider.
 
@@ -123,7 +127,7 @@ Point the black-box suite at a deployment running with
 `DEFAULT_HOST_PROVIDER=<name>`:
 
 ```bash
-SERVICE_URL=http://localhost:8780 SERVICE_TOKEN=... npm --prefix api-tests test
+SERVICE_URL=http://localhost:8780 SERVICE_TOKEN=... DEFAULT_HOST_PROVIDER=<name> npm --prefix api-tests test
 ```
 
 It provisions a real host, waits for `active`, and tears it down. Use
