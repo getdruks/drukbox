@@ -70,8 +70,20 @@ class GatewayConnection(asyncssh.SSHServer):
             # A tunnel that is still opening stops; an open one closes.
             if not self._tunnel.done():
                 self._tunnel.cancel()
-            elif not self._tunnel.exception():
+            elif not self._has_dead_tunnel():
                 self._tunnel.result().close()
+
+    def _has_dead_tunnel(self) -> bool:
+        """The tunnel failed to open, or closed after it opened."""
+        return bool(
+            self._tunnel
+            and self._tunnel.done()
+            and (
+                self._tunnel.cancelled()
+                or self._tunnel.exception()
+                or self._tunnel.result().is_closed()
+            )
+        )
 
     async def connection_requested(  # pyright: ignore[reportIncompatibleMethodOverride]
         self, dest_host: str, dest_port: int, orig_host: str, orig_port: int
@@ -82,13 +94,12 @@ class GatewayConnection(asyncssh.SSHServer):
             raise asyncssh.ChannelOpenError(
                 OPEN_ADMINISTRATIVELY_PROHIBITED, "only sandbox loopback is allowed"
             )
-        if not self._tunnel:
+        if not self._tunnel or self._has_dead_tunnel():
             provider = get_vm_provider(self.host.provider)
             self._tunnel = asyncio.ensure_future(provider.open_gateway_tunnel(self.host.name))
         try:
             tunnel = await self._tunnel
         except ProviderError as error:
-            self._tunnel = None
             logger.warning("gateway: forward failed for host=%s: %s", self.host.name, error)
             raise asyncssh.ChannelOpenError(
                 OPEN_CONNECT_FAILED, "cannot connect to this host"
