@@ -187,7 +187,11 @@ class AwsAPI:
                 try:
                     response = await ec2.describe_instances(InstanceIds=[instance_id])
                 except (ClientError, BotoCoreError) as exc:
-                    raise AwsTransportError(f"DescribeInstances failed: {exc}") from exc
+                    # EC2 is eventually consistent: a new instance can be unknown
+                    # for a short time.
+                    if _error_code(exc) != "InvalidInstanceID.NotFound":
+                        raise AwsTransportError(f"DescribeInstances failed: {exc}") from exc
+                    response = {}
                 reservations = response.get("Reservations") or []
                 instances = reservations[0]["Instances"] if reservations else []
                 instance = instances[0] if instances else None
@@ -318,6 +322,8 @@ class AwsAPI:
                 try:
                     created = await ec2.create_security_group(**create_kwargs)
                     sg_id = str(created["GroupId"])
+                    # A new group can be unknown for a short time too.
+                    await ec2.get_waiter("security_group_exists").wait(GroupIds=[sg_id])
                 except (ClientError, BotoCoreError) as exc:
                     # A concurrent first launch can create the group between our describe
                     # and create; re-describe and continue.

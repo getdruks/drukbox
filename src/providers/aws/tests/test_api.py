@@ -69,6 +69,35 @@ async def test_ensure_security_group_resolves_concurrent_duplicate() -> None:
     assert ec2.describe_security_groups.await_count == 2
 
 
+async def test_ensure_security_group_waits_until_ec2_knows_the_new_group() -> None:
+    ec2 = _sg_with_ssh_cidrs()
+    known = ec2.describe_security_groups.return_value
+    unknown = ClientError(
+        {"Error": {"Code": "InvalidGroup.NotFound", "Message": "unknown"}},
+        "DescribeSecurityGroups",
+    )
+    ec2.describe_security_groups.side_effect = [{"SecurityGroups": []}, unknown]
+    ec2.create_security_group = AsyncMock(return_value={"GroupId": "sg-new"})
+
+    async def wait(GroupIds: list[str]) -> None:
+        assert GroupIds == ["sg-new"]
+        ec2.describe_security_groups.side_effect = [known]
+
+    ec2.get_waiter.return_value.wait = wait
+
+    sg_id = await AwsAPI(_session_for(ec2)).ensure_managed_security_group(
+        name="drukbox-managed",
+        description="ssh",
+        vpc_id=None,
+        ingress_cidrs=("10.0.0.0/8",),
+        tags={"managed-by": "drukbox"},
+    )
+
+    assert sg_id == "sg-new"
+    ec2.get_waiter.assert_called_once_with("security_group_exists")
+    ec2.authorize_security_group_ingress.assert_awaited_once()
+
+
 async def test_run_instance_passes_raw_user_data() -> None:
     # botocore base64-encodes UserData for RunInstances itself, so AwsAPI must
     # hand it the raw script. Pre-encoding would double-encode and break cloud-init.
@@ -136,11 +165,16 @@ async def test_reconcile_is_noop_when_ingress_already_matches() -> None:
 
 async def test_wait_for_running_with_ip_waits_for_public_ip(monkeypatch) -> None:
     # Running with no PublicIpAddress yet is intermediate: keep polling rather
-    # than returning an empty ssh_host that bootstrap can't use.
+    # than returning an empty ssh_host that bootstrap can't use. An instance that
+    # EC2 does not know yet is intermediate too.
     monkeypatch.setattr("providers.aws.api.asyncio.sleep", AsyncMock())
     ec2 = MagicMock()
     ec2.describe_instances = AsyncMock(
         side_effect=[
+            ClientError(
+                {"Error": {"Code": "InvalidInstanceID.NotFound", "Message": "unknown"}},
+                "DescribeInstances",
+            ),
             {"Reservations": [{"Instances": [{"State": {"Name": "pending"}}]}]},
             {"Reservations": [{"Instances": [{"State": {"Name": "running"}}]}]},
             {
@@ -157,7 +191,20 @@ async def test_wait_for_running_with_ip_waits_for_public_ip(monkeypatch) -> None
 
     api = AwsAPI(_session_for(ec2))
     assert await api.wait_for_running_with_ip("i-1") == "203.0.113.7"
-    assert ec2.describe_instances.await_count == 3
+    assert ec2.describe_instances.await_count == 4
+
+
+async def test_wait_for_running_with_ip_raises_any_other_error_at_once() -> None:
+    ec2 = MagicMock()
+    ec2.describe_instances = AsyncMock(
+        side_effect=ClientError(
+            {"Error": {"Code": "UnauthorizedOperation", "Message": "denied"}}, "DescribeInstances"
+        )
+    )
+
+    with pytest.raises(AwsTransportError, match="DescribeInstances failed"):
+        await AwsAPI(_session_for(ec2)).wait_for_running_with_ip("i-1")
+    assert ec2.describe_instances.await_count == 1
 
 
 async def test_wait_for_running_with_ip_times_out_without_public_ip(monkeypatch) -> None:
