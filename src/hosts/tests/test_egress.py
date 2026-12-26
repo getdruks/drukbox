@@ -77,9 +77,7 @@ async def test_provision_hands_the_egress_of_the_row_to_the_provider(
     no_tailscale_settings, monkeypatch
 ):
     create_vm = AsyncMock(
-        return_value=VMCreateResult(
-            provider_id="sb-1", name="sb-1", ssh_port=49160, ssh_username="root"
-        )
+        return_value=VMCreateResult(name="sb-1", ssh_port=49160, ssh_username="root")
     )
     monkeypatch.setattr("providers.docker.provider.DockerProvider.create_vm", create_vm)
     monkeypatch.setattr("hosts.service.HostService.scan_known_hosts", AsyncMock(return_value=b""))

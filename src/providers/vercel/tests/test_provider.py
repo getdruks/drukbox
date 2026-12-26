@@ -59,7 +59,6 @@ async def test_create_bootstraps_sandbox_on_the_tailnet(
     assert body["sudo"] is True
     assert "/etc/environment" in body["args"][-1]
     assert completion.calls[0].request.url.params["wait"] == "true"
-    assert result.provider_id == "session-1"
     assert result.name == "sb-test"
     assert result.ssh_username == "root"
     assert not result.ssh_host

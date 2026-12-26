@@ -11,9 +11,7 @@ from templates import models as template_models  # noqa: F401
 
 config = context.config
 
-# Only apply alembic.ini logging when Alembic is the entry point (CLI).
-# When imported by the app or tests, app.py's logging config takes precedence.
-if config.config_file_name and config.attributes.get("configure_logging", True):
+if config.config_file_name:
     fileConfig(config.config_file_name)
 
 target_metadata = Base.metadata

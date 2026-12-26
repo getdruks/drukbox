@@ -10,7 +10,7 @@ from .api import VercelAPI
 from .settings import VercelSettings
 
 
-class VercelProvider(VMProvider):
+class VercelProvider(VMProvider[VercelSettings]):
     name: ClassVar[str] = "vercel"
     diagnose_hint: ClassVar[str] = "check_vercel_and_tailscale_settings"
     # The sandbox has no public SSH address.
@@ -27,14 +27,6 @@ class VercelProvider(VMProvider):
     def from_settings(cls) -> Self:
         settings = VercelSettings()  # pyright: ignore[reportCallIssue]
         return cls(VercelAPI(settings), settings, service_label=get_settings().service_label)
-
-    @property
-    def default_image(self) -> str:
-        return self.settings.default_image
-
-    @property
-    def bootstrap_ssh_timeout_seconds(self) -> float:
-        return self.settings.bootstrap_ssh_timeout_seconds
 
     async def create_vm(
         self,
@@ -53,7 +45,7 @@ class VercelProvider(VMProvider):
             name, image=image, vcpus=cpu or self.settings.vcpus, label=self.service_label
         )
         await self.api.bootstrap(session_id, environment.get_cloud_init(setup_script or "", env))
-        return VMCreateResult(provider_id=session_id, name=name, ssh_username="root")
+        return VMCreateResult(name=name, ssh_username="root")
 
     async def delete_vm(self, name: str) -> None:
         await self.api.delete_sandbox(name)

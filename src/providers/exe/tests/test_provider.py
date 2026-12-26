@@ -64,7 +64,6 @@ async def test_create_vm_forwards_kwargs_and_maps_result() -> None:
         cpu=None,
         memory_gb=None,
     )
-    assert result.provider_id == "sb-1234"
     assert result.name == "sb-1234"
     assert result.ssh_port == 2222
     assert result.ssh_host == "sb-1234.public.exe.dev"

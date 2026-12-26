@@ -1,7 +1,7 @@
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from botocore.exceptions import ClientError
+from botocore.exceptions import ClientError, NoCredentialsError
 
 from providers.aws.api import AwsAPI, _reconcile_ssh_ingress
 from providers.aws.exceptions import AwsTransportError
@@ -56,7 +56,7 @@ async def test_ensure_security_group_resolves_concurrent_duplicate() -> None:
     )
     ec2.create_security_group = AsyncMock(side_effect=duplicate)
 
-    api = AwsAPI(_session_for(ec2), region="us-east-1")
+    api = AwsAPI(_session_for(ec2))
     sg_id = await api.ensure_managed_security_group(
         name="drukbox-managed",
         description="ssh",
@@ -76,7 +76,7 @@ async def test_run_instance_passes_raw_user_data() -> None:
     ec2 = MagicMock()
     ec2.run_instances = AsyncMock(return_value={"Instances": [{"InstanceId": "i-abc"}]})
 
-    api = AwsAPI(_session_for(ec2), region="us-east-1")
+    api = AwsAPI(_session_for(ec2))
     await api.run_instance(
         client_token="sb-1",
         ami_id="ami-1",
@@ -98,7 +98,7 @@ async def test_resolve_subnet_vpc_returns_vpc_id() -> None:
     ec2 = MagicMock()
     ec2.describe_subnets = AsyncMock(return_value={"Subnets": [{"VpcId": "vpc-abc"}]})
 
-    api = AwsAPI(_session_for(ec2), region="us-east-1")
+    api = AwsAPI(_session_for(ec2))
     assert await api.resolve_subnet_vpc("subnet-xyz") == "vpc-abc"
     ec2.describe_subnets.assert_awaited_once_with(SubnetIds=["subnet-xyz"])
 
@@ -107,7 +107,7 @@ async def test_resolve_subnet_vpc_raises_when_subnet_missing() -> None:
     ec2 = MagicMock()
     ec2.describe_subnets = AsyncMock(return_value={"Subnets": []})
 
-    api = AwsAPI(_session_for(ec2), region="us-east-1")
+    api = AwsAPI(_session_for(ec2))
     with pytest.raises(AwsTransportError, match="subnet not found"):
         await api.resolve_subnet_vpc("subnet-gone")
 
@@ -155,7 +155,7 @@ async def test_wait_for_running_with_ip_waits_for_public_ip(monkeypatch) -> None
         ]
     )
 
-    api = AwsAPI(_session_for(ec2), region="us-east-1")
+    api = AwsAPI(_session_for(ec2))
     assert await api.wait_for_running_with_ip("i-1") == "203.0.113.7"
     assert ec2.describe_instances.await_count == 3
 
@@ -168,7 +168,7 @@ async def test_wait_for_running_with_ip_times_out_without_public_ip(monkeypatch)
         return_value={"Reservations": [{"Instances": [{"State": {"Name": "running"}}]}]}
     )
 
-    api = AwsAPI(_session_for(ec2), region="us-east-1")
+    api = AwsAPI(_session_for(ec2))
     with pytest.raises(AwsTransportError, match="public IP"):
         await api.wait_for_running_with_ip("i-1")
 
@@ -176,12 +176,10 @@ async def test_wait_for_running_with_ip_times_out_without_public_ip(monkeypatch)
 async def test_run_instance_wraps_non_client_botocore_errors() -> None:
     # NoCredentialsError is a BotoCoreError, not a ClientError; it must still be
     # translated to AwsTransportError instead of escaping the provider boundary.
-    from botocore.exceptions import NoCredentialsError
-
     ec2 = MagicMock()
     ec2.run_instances = AsyncMock(side_effect=NoCredentialsError())
 
-    api = AwsAPI(_session_for(ec2), region="us-east-1")
+    api = AwsAPI(_session_for(ec2))
     with pytest.raises(AwsTransportError, match="RunInstances failed"):
         await api.run_instance(
             client_token="sb-1",

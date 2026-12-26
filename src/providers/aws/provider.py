@@ -21,7 +21,7 @@ _MANAGED_SG_NAME = "drukbox-managed"
 _MANAGED_SG_DESCRIPTION = "SSH ingress for drukbox-managed sandbox VMs."
 
 
-class AWSProvider(VMProvider):
+class AWSProvider(VMProvider[AwsSettings]):
     name: ClassVar[str] = "aws"
     diagnose_hint: ClassVar[str] = "check_aws_credentials_and_region"
     supports_instance_type = True
@@ -49,14 +49,6 @@ class AWSProvider(VMProvider):
             aws_settings,
             service_label=core.service_label,
         )
-
-    @property
-    def default_image(self) -> str:
-        return self.settings.default_image
-
-    @property
-    def bootstrap_ssh_timeout_seconds(self) -> float:
-        return self.settings.bootstrap_ssh_timeout_seconds
 
     async def create_vm(
         self,
@@ -148,7 +140,6 @@ class AWSProvider(VMProvider):
                 raise ProviderTransportError(str(exc)) from exc
 
         return VMCreateResult(
-            provider_id=instance_id,
             name=name,
             ssh_port=22,
             ssh_host=ssh_host,

@@ -1,13 +1,11 @@
 import asyncio
 import base64
-import contextlib
 import hashlib
 import hmac
 import time
 from collections.abc import Generator
 from datetime import datetime
 from typing import Any, Self
-from urllib.parse import parse_qs
 
 import httpx
 
@@ -26,26 +24,15 @@ class ExoscaleAuth(httpx.Auth):
 
     def auth_flow(self, request: httpx.Request) -> Generator[httpx.Request, httpx.Response, None]:
         expires = int(time.time()) + _SIGNATURE_TTL_SECONDS
-        auth_header = f"EXO2-HMAC-SHA256 credential={self.api_key}"
+        # The two empty lines are the signed query args and the signed headers.
         message_parts = [
             f"{request.method} {request.url.path}".encode(),
-            _request_body(request),
+            request.read(),
+            b"",
+            b"",
+            str(expires).encode("utf-8"),
         ]
-
-        params = parse_qs(_query_string(request))
-        signed_params = sorted(params)
-        param_values = []
-        for param in signed_params:
-            if len(params[param]) != 1:
-                continue
-            param_values.append(params[param][0])
-        message_parts.append("".join(param_values).encode("utf-8"))
-        if signed_params:
-            auth_header += f",signed-query-args={';'.join(signed_params)}"
-
-        message_parts.append(b"")
-        message_parts.append(str(expires).encode("utf-8"))
-        auth_header += f",expires={expires}"
+        auth_header = f"EXO2-HMAC-SHA256 credential={self.api_key},expires={expires}"
 
         signature = hmac.HMAC(
             self.api_secret,
@@ -64,7 +51,6 @@ class ExoscaleAPI:
         api_key: str,
         api_secret: str,
         zone: str,
-        default_image: str,
         instance_type: str,
         disk_gb: int,
         timeout: float = 30.0,
@@ -72,8 +58,6 @@ class ExoscaleAPI:
     ) -> None:
         self.api_key = api_key
         self.api_secret = api_secret
-        self.zone = zone
-        self.default_image = default_image
         self.instance_type = instance_type
         self.disk_gb = disk_gb
         self.base_url = f"https://api-{zone}.exoscale.com/v2"
@@ -86,13 +70,12 @@ class ExoscaleAPI:
             api_key=settings.api_key,
             api_secret=settings.api_secret,
             zone=settings.zone,
-            default_image=settings.default_image,
             instance_type=settings.instance_type,
             disk_gb=settings.disk_gb,
             timeout=settings.api_timeout,
         )
 
-    async def ensure_ssh_key(self, *, name: str, public_key: str, labels: dict[str, str]) -> None:
+    async def ensure_ssh_key(self, *, name: str, public_key: str) -> None:
         try:
             await self._request("GET", f"/ssh-key/{name}")
         except ExoscaleVMNotFoundError:
@@ -131,9 +114,8 @@ class ExoscaleAPI:
             "disk-size": disk_gb or self.disk_gb,
             "ssh-key": {"name": ssh_key_name},
             "labels": labels,
+            "user-data": base64.standard_b64encode(user_data.encode("utf-8")).decode("utf-8"),
         }
-        if user_data:
-            body["user-data"] = base64.standard_b64encode(user_data.encode("utf-8")).decode("utf-8")
         response = await self._request("POST", "/instance", json=body)
         return str(response["reference"]["id"])
 
@@ -159,12 +141,8 @@ class ExoscaleAPI:
         deadline = time.monotonic() + _RUN_TO_IP_TIMEOUT_SECONDS
         while True:
             instance = await self._request("GET", f"/instance/{instance_id}")
-            if instance["state"] == "running":
-                ip = None
-                with contextlib.suppress(KeyError, TypeError):
-                    ip = instance["public-ip"]
-                if ip:
-                    return ip
+            if instance["state"] == "running" and (ip := instance.get("public-ip")):
+                return ip
             if time.monotonic() >= deadline:
                 raise ExoscaleTransportError(
                     f"instance {instance_id} did not reach running with a public IP "
@@ -190,21 +168,19 @@ class ExoscaleAPI:
         return len(response["instances"])
 
     async def aclose(self) -> None:
-        if not self._client:
-            return
-        await self._client.aclose()
-        self._client = None
+        if self._client:
+            await self._client.aclose()
+            self._client = None
 
     async def _request(
         self,
         method: str,
         path: str,
         *,
-        params: dict[str, str] | None = None,
         json: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         try:
-            response = await self._get_client().request(method, path, params=params, json=json)
+            response = await self._get_client().request(method, path, json=json)
         except httpx.RequestError as exc:
             raise ExoscaleTransportError(f"Exoscale API transport failed: {exc}") from exc
 
@@ -236,20 +212,6 @@ class ExoscaleAPI:
                 },
             )
         return self._client
-
-
-def _request_body(request: httpx.Request) -> bytes:
-    try:
-        return request.content
-    except httpx.RequestNotRead:
-        return request.read()
-
-
-def _query_string(request: httpx.Request) -> str:
-    query = request.url.query
-    if isinstance(query, bytes):
-        return query.decode("utf-8")
-    return query
 
 
 def _error_message(response: httpx.Response) -> str:

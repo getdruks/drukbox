@@ -80,7 +80,7 @@ class SbxInjection(SecretInjectionCapability):
 
     def write_value(self, vm: str, name: str, value: str) -> Path:
         """Replace the value file whole, so sbx never reads a half-written one."""
-        path = self.value_path(vm, name)
+        path = self.secrets_root / vm / name
         try:
             descriptor, staged = tempfile.mkstemp(dir=path.parent)
             try:
@@ -92,6 +92,3 @@ class SbxInjection(SecretInjectionCapability):
         except OSError as exc:
             raise ProviderCommandError(f"cannot write the value file: {exc}") from exc
         return path
-
-    def value_path(self, vm: str, service: str) -> Path:
-        return self.secrets_root / vm / service

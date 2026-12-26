@@ -7,15 +7,10 @@ import httpx
 import pytest
 import respx
 
+from providers import exceptions
 from providers.daytona.api import DaytonaAPI
 from providers.daytona.provider import DaytonaProvider
 from providers.daytona.settings import DaytonaSettings
-from providers.exceptions import (
-    ProviderAuthError,
-    ProviderCommandError,
-    ProviderNotFoundError,
-    ProviderTransportError,
-)
 from providers.registry import get_provider_names
 
 BASE = "https://app.daytona.io/api/"
@@ -79,7 +74,6 @@ async def test_create_uses_linux_snapshot_and_bootstraps_tailnet(
     script = json.loads(command.calls[0].request.content)["command"]
     assert script.startswith("sudo -n bash -e -c ")
     assert "/etc/environment" in script
-    assert result.provider_id == "sandbox-1"
     assert result.name == "sb-test"
     assert result.ssh_username == "root"
     assert not result.ssh_host
@@ -95,7 +89,7 @@ async def test_create_uses_linux_snapshot_and_bootstraps_tailnet(
 )
 async def test_rejects_unusable_snapshot_before_creation(provider: DaytonaProvider, snapshot: dict):
     respx.get(BASE + "snapshots/snapshot").respond(200, json=snapshot)
-    with pytest.raises(ProviderCommandError):
+    with pytest.raises(exceptions.ProviderCommandError):
         await provider.create_vm(name="sb-test", image="snapshot", setup_script="true")
     assert len(respx.calls) == 1
 
@@ -106,7 +100,7 @@ async def test_rejected_create_names_daytona_reason(provider: DaytonaProvider):
     respx.post(BASE + "sandbox").respond(
         400, json={"message": "Snapshot is not available in region eu"}
     )
-    with pytest.raises(ProviderCommandError, match="not available in region eu"):
+    with pytest.raises(exceptions.ProviderCommandError, match="not available in region eu"):
         await provider.create_vm(name="sb-test", image="snapshot", setup_script="true")
 
 
@@ -125,7 +119,7 @@ async def test_failed_bootstrap_hides_output(
     respx.post(BASE + "sandbox").respond(200, json=SANDBOX)
     respx.get(BASE + "sandbox/sb-test").respond(200, json=SANDBOX)
     respx.post(COMMAND).mock(return_value=command_response)
-    with pytest.raises(ProviderCommandError) as error:
+    with pytest.raises(exceptions.ProviderCommandError) as error:
         await provider.create_vm(name="sb-test", image="snapshot", setup_script="true")
     assert "secret output" not in "".join(traceback.format_exception(error.value))
 
@@ -136,7 +130,7 @@ async def test_start_timeout_fails_provisioning(provider: DaytonaProvider):
     respx.get(BASE + "snapshots/snapshot").respond(200, json=SNAPSHOT)
     respx.post(BASE + "sandbox").respond(200, json=SANDBOX)
     respx.get(BASE + "sandbox/sb-test").respond(200, json={**SANDBOX, "state": "starting"})
-    with pytest.raises(ProviderTransportError, match="start timed out"):
+    with pytest.raises(exceptions.ProviderTransportError, match="start timed out"):
         await provider.create_vm(name="sb-test", image="snapshot", setup_script="true")
 
 
@@ -161,7 +155,7 @@ async def test_deletion_timeout_is_retryable(provider: DaytonaProvider):
     respx.get(BASE + "sandbox/sb-test").respond(200, json=SANDBOX)
     respx.delete(BASE + "sandbox/sandbox-1").respond(200, json=SANDBOX)
     respx.get(BASE + "sandbox/sandbox-1").respond(200, json={"state": "destroying"})
-    with pytest.raises(ProviderTransportError, match="deletion timed out"):
+    with pytest.raises(exceptions.ProviderTransportError, match="deletion timed out"):
         await provider.delete_vm("sb-test")
 
 
@@ -170,7 +164,7 @@ async def test_foreign_sandbox_is_never_deleted(provider: DaytonaProvider):
     respx.get(BASE + "sandbox/sb-test").respond(
         200, json={**SANDBOX, "labels": {"managed-by": "someone-else"}}
     )
-    with pytest.raises(ProviderCommandError, match="does not belong"):
+    with pytest.raises(exceptions.ProviderCommandError, match="does not belong"):
         await provider.delete_vm("sb-test")
     assert len(respx.calls) == 1
 
@@ -178,7 +172,7 @@ async def test_foreign_sandbox_is_never_deleted(provider: DaytonaProvider):
 @respx.mock
 async def test_missing_sandbox_translates_not_found(provider: DaytonaProvider):
     respx.get(BASE + "sandbox/sb-test").respond(404)
-    with pytest.raises(ProviderNotFoundError):
+    with pytest.raises(exceptions.ProviderNotFoundError):
         await provider.delete_vm("sb-test")
 
 
@@ -187,7 +181,7 @@ async def test_diagnose_checks_authentication_and_snapshot(provider: DaytonaProv
     snapshot = respx.get(BASE + "snapshots/drukbox-vm").respond(200, json=SNAPSHOT)
     assert "snapshot is active" in await provider.diagnose()
     snapshot.respond(401)
-    with pytest.raises(ProviderAuthError):
+    with pytest.raises(exceptions.ProviderAuthError):
         await provider.diagnose()
 
 

@@ -25,7 +25,7 @@ from .exceptions import HetznerProviderError
 from .settings import HetznerSettings
 
 
-class HetznerProvider(VMProvider, TemplateCapability):
+class HetznerProvider(VMProvider[HetznerSettings], TemplateCapability):
     name: ClassVar[str] = "hetzner"
     diagnose_hint: ClassVar[str] = "check_hetzner_api_token_and_location"
     # instance_type maps onto Hetzner's server type; root disk size is fixed
@@ -53,14 +53,6 @@ class HetznerProvider(VMProvider, TemplateCapability):
             hetzner_settings,
             service_label=core.service_label,
         )
-
-    @property
-    def default_image(self) -> str:
-        return self.settings.default_image
-
-    @property
-    def bootstrap_ssh_timeout_seconds(self) -> float:
-        return self.settings.bootstrap_ssh_timeout_seconds
 
     async def create_vm(
         self,
@@ -117,7 +109,6 @@ class HetznerProvider(VMProvider, TemplateCapability):
             raise
 
         return VMCreateResult(
-            provider_id=server_id,
             name=name,
             ssh_port=22,
             ssh_host=await self.api.wait_for_running_with_ip(server_id),

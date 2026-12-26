@@ -6,7 +6,6 @@ from providers.base import VMCreateResult, VMProvider
 from providers.capabilities import Egress
 from providers.exceptions import UnknownProviderError
 from providers.registry import (
-    get_default_vm_provider,
     get_vm_provider,
     register_vm_provider,
 )
@@ -41,7 +40,7 @@ class StubVMProvider(VMProvider):
         memory_gb: int | None = None,
         egress: Egress = Egress.ALL,
     ) -> VMCreateResult:
-        return VMCreateResult(provider_id=name, name=name, ssh_port=22, ssh_username="stub")
+        return VMCreateResult(name=name, ssh_port=22, ssh_username="stub")
 
     async def delete_vm(self, name: str) -> None:
         return
@@ -84,12 +83,12 @@ def test_get_vm_provider_unknown_name_raises() -> None:
         get_vm_provider("does-not-exist")
 
 
-def test_get_default_vm_provider_uses_settings(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_get_vm_provider_without_a_name_uses_settings(monkeypatch: pytest.MonkeyPatch) -> None:
     settings_module.get_settings.cache_clear()
     monkeypatch.setenv("DEFAULT_HOST_PROVIDER", "stub")
     register_vm_provider(StubVMProvider)
     try:
-        provider = get_default_vm_provider()
+        provider = get_vm_provider()
         assert type(provider) is StubVMProvider
     finally:
         settings_module.get_settings.cache_clear()

@@ -1,17 +1,11 @@
 from pydantic import Field
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import SettingsConfigDict
 
-from core.settings import get_secrets_dir
+from core.settings import ProviderSettings
 
 
-class VercelSettings(BaseSettings):
-    model_config = SettingsConfigDict(
-        env_file=".env",
-        env_prefix="VERCEL_",
-        extra="ignore",
-        hide_input_in_errors=True,
-        secrets_dir=get_secrets_dir(),
-    )
+class VercelSettings(ProviderSettings):
+    model_config = SettingsConfigDict(env_prefix="VERCEL_")
 
     token: str
     team_id: str

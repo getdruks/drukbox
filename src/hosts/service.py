@@ -30,7 +30,7 @@ from providers import exceptions as provider_exceptions
 from providers.base import VMProvider
 from providers.capabilities import Egress, PublicEgressCapability, resolve_capability
 from providers.environment import get_persist
-from providers.registry import get_provider_names, get_vm_provider
+from providers.registry import get_vm_provider
 from providers.setup_script import TAILSCALE_INSTALL
 from secrets_exchange.client import SecretsExchange
 from secrets_exchange.secrets import IssuerError, IssuerRefusedError, Secret
@@ -51,13 +51,6 @@ DELETE_BLOCKED_STATUSES = frozenset(
         HostStatus.PROVISIONING.value,
         HostStatus.CREATING_NETWORK.value,
         HostStatus.CREATING_VM.value,
-    }
-)
-VM_BACKED_STATUSES = frozenset(
-    {
-        HostStatus.BOOTSTRAPPING.value,
-        HostStatus.ACTIVE.value,
-        HostStatus.ERROR.value,
     }
 )
 RENEWABLE_STATUSES = frozenset(
@@ -107,12 +100,8 @@ class HostService:
         labels: dict[str, str] | None = None,
     ) -> Host:
         if provider:
-            registered = get_provider_names()
-            if provider not in registered:
-                available = ", ".join(sorted(registered))
-                raise provider_exceptions.UnknownProviderError(
-                    f"unknown provider {provider!r}; available: {available}"
-                )
+            # Refuse an unknown name before a replayed key or a host limit answers.
+            get_vm_provider(provider)
 
         if idempotency_key and (
             existing := await self._lookup_idempotency_key(idempotency_key, service_account)
@@ -575,31 +564,30 @@ class HostService:
         if not force and host.status in DELETE_BLOCKED_STATUSES:
             raise exceptions.HostStateError("host is still provisioning")
 
-        if force or host.status in VM_BACKED_STATUSES:
-            # An abandoned provision stranded in CREATING_VM may already have a
-            # VM; delete_vm no-ops without one.
-            if host.tailscale_device_id and self.tailscale:
-                # The cleared device_id commits before the VM goes, so a failed
-                # delete_vm does not repeat the release. Without Tailscale
-                # settings the auth-key TTL expires the device.
-                await self.tailscale.release_device(host.tailscale_device_id)
-                host.tailscale_device_id = None
-                host.updated_at = utc_now()
-                await self.session.commit()
-            # Secrets go before the VM. A provider failure keeps the row for a retry.
-            vm = get_vm_provider(host.provider)
-            await vm.secrets.delete_secrets(vm=host.name)
-            try:
-                await vm.delete_vm(host.name)
-            except provider_exceptions.ProviderNotFoundError:
-                # Evicted by the provider, or a previous delete got this far.
-                logger.warning(
-                    "host VM already absent at provider during teardown: "
-                    "host_id=%s name=%s provider=%s",
-                    host.id,
-                    host.name,
-                    host.provider,
-                )
+        # An abandoned provision stranded in CREATING_VM may already have a
+        # VM; delete_vm no-ops without one.
+        if host.tailscale_device_id and self.tailscale:
+            # The cleared device_id commits before the VM goes, so a failed
+            # delete_vm does not repeat the release. Without Tailscale
+            # settings the auth-key TTL expires the device.
+            await self.tailscale.release_device(host.tailscale_device_id)
+            host.tailscale_device_id = None
+            host.updated_at = utc_now()
+            await self.session.commit()
+        # Secrets go before the VM. A provider failure keeps the row for a retry.
+        vm = get_vm_provider(host.provider)
+        await vm.secrets.delete_secrets(vm=host.name)
+        try:
+            await vm.delete_vm(host.name)
+        except provider_exceptions.ProviderNotFoundError:
+            # Evicted by the provider, or a previous delete got this far.
+            logger.warning(
+                "host VM already absent at provider during teardown: "
+                "host_id=%s name=%s provider=%s",
+                host.id,
+                host.name,
+                host.provider,
+            )
         # The secrets exchange reads rows by id, so a deleted row holds nothing to hand out.
         # An update, not an assignment: secrets that no longer decrypt must not stop it.
         now = utc_now()
@@ -644,7 +632,7 @@ class HostService:
             # A caller that names the tags to advertise keeps them. Otherwise the node
             # advertises the tags of its auth key, not the script's default.
             advertise = environment.get("TAILSCALE_ADVERTISE_TAGS")
-            environment.update(join_credentials.env)
+            environment.update(join_credentials)
             if advertise:
                 environment["TAILSCALE_ADVERTISE_TAGS"] = advertise
             setup_script = _SANDBOX_BOOTSTRAP_SCRIPT

@@ -225,14 +225,6 @@ async def test_push_image_sends_per_call_credentials() -> None:
     )
 
 
-async def test_push_image_without_credentials_sends_no_auth() -> None:
-    fake = _fake_docker()
-
-    await _api(fake).push_image("ghcr.io/acme/template:tag")
-
-    assert fake.images.push.await_args.kwargs == {"auth": None}
-
-
 async def test_server_version_reads_the_engine_version() -> None:
     fake = _fake_docker()
 

@@ -27,7 +27,6 @@ async def test_provision_skips_tailscale_off_the_tailnet(
     # VM provider returns an external SSH address.
     create_vm = AsyncMock(
         return_value=VMCreateResult(
-            provider_id="vm-1",
             name="vm-1",
             ssh_port=22,
             ssh_username="exedev",
@@ -84,7 +83,6 @@ async def test_docker_host_stays_off_the_tailnet(monkeypatch: pytest.MonkeyPatch
 
     create_vm = AsyncMock(
         return_value=VMCreateResult(
-            provider_id="vm-3",
             name="vm-3",
             ssh_port=32769,
             ssh_username="sandbox",

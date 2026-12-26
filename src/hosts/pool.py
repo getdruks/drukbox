@@ -1,7 +1,7 @@
 import logging
 import random
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import timedelta
 
 from sqlalchemy import func, or_, select
@@ -24,17 +24,15 @@ _MAX_CONSECUTIVE_CREATE_FAILURES = 3
 class PoolMaintenanceSummary:
     created: int = 0
     removed_excess: int = 0
-    targets: dict[str, int] = field(default_factory=dict)
 
 
 async def maintain_pool() -> PoolMaintenanceSummary:
-    """Top up / shrink each provider's warm-host pool and reap failed pool members.
+    """Top up / shrink each provider's warm-host pool.
 
     Each tick creates at most ``POOL_MAX_CREATES_PER_TICK`` hosts across all
     providers. Overlapping ticks or accidental scheduler replicas can therefore
     over-provision by at most that batch size, which the next tick sheds via the
-    excess path. This intentionally avoids any cross-tick locking — see
-    CONTRIBUTING for context.
+    excess path. This intentionally avoids any cross-tick locking.
     """
     settings = get_settings()
     targets = settings.get_pool_targets()
@@ -52,6 +50,13 @@ async def _maintain(
     settings: Settings, targets: dict[str, int], tailscale: Tailscale | None
 ) -> PoolMaintenanceSummary:
     now = utc_now()
+    warm = (
+        Host.is_active,
+        Host.pool_member.is_(True),
+        Host.claimed_at.is_(None),
+        Host.status != HostStatus.ERROR.value,
+        or_(Host.expires_at.is_(None), Host.expires_at > now),
+    )
 
     async with async_session_factory() as session:
         # Count warm pool members per provider that are still fresh and
@@ -60,13 +65,7 @@ async def _maintain(
         # hosts whose expires_at has already passed — those are queued for
         # janitor reaping.
         counted = await session.execute(
-            select(Host.provider, func.count())
-            .where(Host.is_active)
-            .where(Host.pool_member.is_(True))
-            .where(Host.claimed_at.is_(None))
-            .where(Host.status != HostStatus.ERROR.value)
-            .where(or_(Host.expires_at.is_(None), Host.expires_at > now))
-            .group_by(Host.provider)
+            select(Host.provider, func.count()).where(*warm).group_by(Host.provider)
         )
         current: dict[str, int] = {provider: count for provider, count in counted.all()}
 
@@ -81,12 +80,7 @@ async def _maintain(
                 (
                     await session.execute(
                         select(Host.id)
-                        .where(Host.is_active)
-                        .where(Host.provider == provider)
-                        .where(Host.pool_member.is_(True))
-                        .where(Host.claimed_at.is_(None))
-                        .where(Host.status != HostStatus.ERROR.value)
-                        .where(or_(Host.expires_at.is_(None), Host.expires_at > now))
+                        .where(*warm, Host.provider == provider)
                         .order_by(Host.created_at.asc())
                         .limit(shed)
                     )
@@ -159,11 +153,7 @@ async def _maintain(
             targets,
         )
 
-    return PoolMaintenanceSummary(
-        created=created,
-        removed_excess=removed_excess,
-        targets=targets,
-    )
+    return PoolMaintenanceSummary(created=created, removed_excess=removed_excess)
 
 
 if __name__ == "__main__":

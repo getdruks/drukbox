@@ -47,7 +47,7 @@ class StubTemplateProvider(TemplateCapability, VMProvider):
         memory_gb: int | None = None,
         egress: Egress = Egress.ALL,
     ) -> VMCreateResult:
-        return VMCreateResult(provider_id=name, name=name, ssh_port=22, ssh_username="stub")
+        return VMCreateResult(name=name, ssh_port=22, ssh_username="stub")
 
     async def delete_vm(self, name: str) -> None:
         return

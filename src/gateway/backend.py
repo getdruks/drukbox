@@ -141,8 +141,6 @@ class SandboxSftpBackend:
             command=_SFTP_SERVER_COMMAND,
             terminal=None,
         )
-        # The client handler reads exact byte counts and writes framed
-        # packets. The exec adapters give that surface.
         handler = SFTPClientHandler(
             asyncio.get_running_loop(),
             "strict",

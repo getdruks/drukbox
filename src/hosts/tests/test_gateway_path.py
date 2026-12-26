@@ -27,7 +27,6 @@ def gateway_configured(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def _sbx_create_result() -> VMCreateResult:
     return VMCreateResult(
-        provider_id="sb-x",
         name="sb-x",
         ssh_port=0,
         ssh_username="root",
@@ -83,7 +82,6 @@ async def test_direct_dial_provider_hosts_ignore_the_gateway(
     monkeypatch.setattr(get_vm_provider("exe"), "tailnet", False)
     create_vm = AsyncMock(
         return_value=VMCreateResult(
-            provider_id="vm-1",
             name="vm-1",
             ssh_port=22,
             ssh_username="exedev",

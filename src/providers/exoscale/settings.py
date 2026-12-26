@@ -1,20 +1,13 @@
 from pydantic import Field
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import SettingsConfigDict
 
-from core.settings import get_secrets_dir
+from core.settings import ProviderSettings
 
 
-class ExoscaleSettings(BaseSettings):
+class ExoscaleSettings(ProviderSettings):
     """Exoscale provider configuration."""
 
-    model_config = SettingsConfigDict(
-        env_file=".env",
-        env_file_encoding="utf-8",
-        env_prefix="EXOSCALE_",
-        extra="ignore",
-        hide_input_in_errors=True,
-        secrets_dir=get_secrets_dir(),
-    )
+    model_config = SettingsConfigDict(env_prefix="EXOSCALE_")
 
     api_key: str = Field(
         description="Exoscale API key ID.",

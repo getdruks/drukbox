@@ -10,7 +10,7 @@ from .api import E2BAPI
 from .settings import E2BSettings
 
 
-class E2BProvider(VMProvider):
+class E2BProvider(VMProvider[E2BSettings]):
     name: ClassVar[str] = "e2b"
     diagnose_hint: ClassVar[str] = "check_e2b_and_tailscale_settings"
     # The sandbox has no public SSH address.
@@ -27,14 +27,6 @@ class E2BProvider(VMProvider):
         settings = E2BSettings()  # pyright: ignore[reportCallIssue]
         return cls(E2BAPI(settings), settings, service_label=get_settings().service_label)
 
-    @property
-    def default_image(self) -> str:
-        return self.settings.default_image
-
-    @property
-    def bootstrap_ssh_timeout_seconds(self) -> float:
-        return self.settings.bootstrap_ssh_timeout_seconds
-
     async def create_vm(
         self,
         *,
@@ -50,7 +42,7 @@ class E2BProvider(VMProvider):
     ) -> VMCreateResult:
         sandbox = await self.api.create_sandbox(name, image=image, label=self.service_label)
         await self.api.bootstrap(sandbox, environment.get_cloud_init(setup_script or "", env))
-        return VMCreateResult(provider_id=sandbox.sandbox_id, name=name, ssh_username="root")
+        return VMCreateResult(name=name, ssh_username="root")
 
     async def delete_vm(self, name: str) -> None:
         await self.api.delete_sandbox(name, label=self.service_label)

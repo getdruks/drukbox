@@ -28,7 +28,7 @@ from .secrets import SbxInjection
 from .settings import DockerSbxSettings
 
 
-class DockerSbxProvider(VMProvider, TemplateCapability):
+class DockerSbxProvider(VMProvider[DockerSbxSettings], TemplateCapability):
     name: ClassVar[str] = "docker-sbx"
     diagnose_hint: ClassVar[str] = "check_sandboxd_is_running_and_logged_in"
     gateway_process_class = SbxExecProcess
@@ -60,14 +60,6 @@ class DockerSbxProvider(VMProvider, TemplateCapability):
             docker=DockerAPI(),
         )
 
-    @property
-    def default_image(self) -> str:
-        return self.settings.default_image
-
-    @property
-    def bootstrap_ssh_timeout_seconds(self) -> float:
-        return self.settings.bootstrap_ssh_timeout_seconds
-
     async def create_vm(
         self,
         *,
@@ -94,21 +86,6 @@ class DockerSbxProvider(VMProvider, TemplateCapability):
         except OSError as exc:
             raise ProviderTransportError(f"cannot create sandbox workspace: {exc}") from exc
 
-        try:
-            await self.api.create_sandbox(
-                name=name,
-                template=image,
-                workspace=str(workspace),
-                cpus=cpu or self.settings.cpus,
-                memory=f"{memory_gb}g" if memory_gb else self.settings.memory,
-            )
-        except DockerSbxProviderError as exc:
-            # The CLI can fail after the daemon made the sandbox.
-            with contextlib.suppress(DockerSbxProviderError):
-                await self.api.remove_sandbox(name)
-            self._remove_sandbox_files(name)
-            raise ProviderTransportError(str(exc)) from exc
-
         username = self.settings.ssh_username
         home = "/root" if username == "root" else f"/home/{username}"
         owner = shlex.quote(username)
@@ -125,8 +102,16 @@ class DockerSbxProvider(VMProvider, TemplateCapability):
             ]
         )
         try:
+            await self.api.create_sandbox(
+                name=name,
+                template=image,
+                workspace=str(workspace),
+                cpus=cpu or self.settings.cpus,
+                memory=f"{memory_gb}g" if memory_gb else self.settings.memory,
+            )
             await self.api.run_bootstrap(name, script)
         except DockerSbxProviderError as exc:
+            # The CLI can fail after the daemon made the sandbox.
             with contextlib.suppress(DockerSbxProviderError):
                 await self.api.remove_sandbox(name)
             self._remove_sandbox_files(name)
@@ -134,7 +119,6 @@ class DockerSbxProvider(VMProvider, TemplateCapability):
 
         # Callers arrive through the gateway. The service fills the coordinates in.
         return VMCreateResult(
-            provider_id=name,
             name=name,
             ssh_username=username,
             private_key=private_key,

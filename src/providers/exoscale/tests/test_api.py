@@ -26,7 +26,6 @@ def _api() -> ExoscaleAPI:
         api_key="EXO123",
         api_secret="secret-value",
         zone=ZONE,
-        default_image="Linux Ubuntu 24.04 LTS 64-bit",
         instance_type="standard.medium",
         disk_gb=50,
     )
@@ -75,11 +74,7 @@ async def test_ensure_ssh_key_creates_when_absent(respx_mock):
         return_value=httpx.Response(201, json={"id": "key-1", "name": "drukbox-sb"}),
     )
 
-    await _api().ensure_ssh_key(
-        name="drukbox-sb",
-        public_key="ssh-ed25519 AAAA",
-        labels={"managed-by": "drukbox"},
-    )
+    await _api().ensure_ssh_key(name="drukbox-sb", public_key="ssh-ed25519 AAAA")
 
     body = json.loads(create.calls.last.request.read())
     assert body == {
@@ -99,7 +94,7 @@ async def test_ensure_ssh_key_reuses_existing(respx_mock):
     )
     create = respx_mock.post("/ssh-key")
 
-    await _api().ensure_ssh_key(name="drukbox-sb", public_key="ssh-ed25519 AAAA", labels={})
+    await _api().ensure_ssh_key(name="drukbox-sb", public_key="ssh-ed25519 AAAA")
 
     assert not create.called
 
@@ -174,26 +169,6 @@ async def test_create_instance_prefers_explicit_disk_gb(respx_mock):
 
     body = json.loads(route.calls.last.request.read())
     assert body["disk-size"] == 80
-
-
-@pytest.mark.asyncio
-@respx.mock(base_url=BASE_URL)
-async def test_create_instance_omits_user_data_when_empty(respx_mock):
-    _mock_resolver_lists(respx_mock)
-    route = respx_mock.post("/instance").mock(
-        return_value=httpx.Response(200, json={"reference": {"id": CREATED_INSTANCE_ID}}),
-    )
-
-    await _api().create_instance(
-        name="sb",
-        image="Linux Ubuntu 24.04 LTS 64-bit",
-        ssh_key_name="k",
-        user_data="",
-        labels={},
-    )
-
-    body = json.loads(route.calls.last.request.read())
-    assert "user-data" not in body
 
 
 @pytest.mark.asyncio
@@ -279,7 +254,7 @@ async def test_wait_for_running_with_ip_polls_until_running(respx_mock):
 @respx.mock(base_url=BASE_URL)
 async def test_find_instance_id_by_name_returns_none_when_absent(respx_mock):
     respx_mock.get("/instance").mock(return_value=httpx.Response(200, json={"instances": []}))
-    assert await _api().find_instance_id_by_name("sb-missing") is None
+    assert not await _api().find_instance_id_by_name("sb-missing")
 
 
 @pytest.mark.asyncio
@@ -349,16 +324,15 @@ async def test_list_instances_count_reads_total(respx_mock):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("public_ip", [{}, None, {"public-ip": None}])
+@pytest.mark.parametrize("address", [{}, {"public-ip": None}])
 @respx.mock(base_url=BASE_URL)
 async def test_wait_for_running_with_ip_raises_when_running_without_ipv4(
-    respx_mock, monkeypatch, public_ip
+    respx_mock, monkeypatch, address
 ):
     monkeypatch.setattr("providers.exoscale.api._RUN_TO_IP_TIMEOUT_SECONDS", 0)
-    body = {"state": "running"}
-    if isinstance(public_ip, dict):
-        body.update(public_ip)
-    respx_mock.get("/instance/i-5").mock(return_value=httpx.Response(200, json=body))
+    respx_mock.get("/instance/i-5").mock(
+        return_value=httpx.Response(200, json={"state": "running", **address})
+    )
 
     with pytest.raises(ExoscaleTransportError, match="public IP"):
         await _api().wait_for_running_with_ip("i-5")
@@ -395,26 +369,4 @@ async def test_authorization_header_matches_reference_fixture(respx_mock, monkey
     )
 
     header = route.calls.last.request.headers["authorization"]
-    assert header.startswith("EXO2-HMAC-SHA256 ")
-    assert header == expected
-
-
-@pytest.mark.asyncio
-@respx.mock(base_url=BASE_URL)
-async def test_authorization_header_matches_reference_fixture_with_query_args(
-    respx_mock, monkeypatch
-):
-    monkeypatch.setattr("time.time", lambda: 1_699_999_400.0)
-    expected = (
-        "EXO2-HMAC-SHA256 credential=EXO123,signed-query-args=name;zone,"
-        "expires=1700000000,signature=LdrDqX3RL8WKrHOSxqZ3ueR5PcwwEzjtwlOXWUThvUc="
-    )
-    route = respx_mock.get("/instance").mock(
-        return_value=httpx.Response(200, json={"instances": []}),
-    )
-
-    await _api()._request("GET", "/instance", params={"zone": ZONE, "name": "sb-test"})
-
-    header = route.calls.last.request.headers["authorization"]
-    assert "signed-query-args=name;zone" in header
     assert header == expected

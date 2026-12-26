@@ -4,7 +4,6 @@ from typing import cast
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.exceptions import ResourceNotFoundError
-from core.settings import Settings, get_settings
 from hosts.exceptions import HostStateError
 from hosts.models import HostStatus
 from hosts.service import HostService
@@ -22,14 +21,9 @@ ATTACHABLE_HOST_STATUSES = frozenset(
 
 
 class HTTPProxyService:
-    def __init__(
-        self,
-        session: AsyncSession,
-        settings: Settings | None = None,
-    ) -> None:
+    def __init__(self, session: AsyncSession) -> None:
         self.session = session
-        self.settings = settings or get_settings()
-        self.host_service = HostService(session, settings=self.settings)
+        self.host_service = HostService(session)
 
     def _exe_provider(self, provider_name: str | None = None) -> ExeProvider:
         try:

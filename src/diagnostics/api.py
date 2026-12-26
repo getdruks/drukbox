@@ -8,10 +8,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.database import get_session
 from core.settings import get_settings
-from diagnostics.checks import DEFAULT_CHECK_TIMEOUT_SECONDS, Check, CheckStatus, run_check
+from diagnostics.checks import DEFAULT_CHECK_TIMEOUT_SECONDS, CheckStatus, run_check
 from hosts.auth import require_auth
 from networking.tailscale import NetworkError, Tailscale
-from providers.registry import get_default_vm_provider
+from providers.registry import get_vm_provider
 from secrets_exchange.client import SecretsExchange
 
 router = APIRouter(prefix="/doctor", tags=["doctor"], dependencies=[Depends(require_auth)])
@@ -41,7 +41,7 @@ async def doctor(
 ) -> DoctorOut:
     settings = get_settings()
     try:
-        provider = get_default_vm_provider()
+        provider = get_vm_provider()
         provider_hint = provider.diagnose_hint
         provider_timeout = provider.diagnose_timeout_seconds
         tailnet = provider.tailnet
@@ -55,7 +55,7 @@ async def doctor(
         tailnet = False
 
     async def _provider_probe() -> str:
-        return await get_default_vm_provider().diagnose()
+        return await get_vm_provider().diagnose()
 
     async def _tailscale_probe() -> str:
         # Resolve lazily inside the probe (reusing the lifespan-installed client
@@ -70,28 +70,18 @@ async def doctor(
             )
         return await tailscale.diagnose()
 
-    tasks: list[asyncio.Future[Check]] = [
-        asyncio.ensure_future(
-            run_check("db", lambda: _ping_db(session), hint="check_database_url_and_engine"),
-        ),
-        asyncio.ensure_future(
-            run_check("provider", _provider_probe, hint=provider_hint, timeout=provider_timeout),
-        ),
-        asyncio.ensure_future(
-            run_check(
-                "exchange",
-                SecretsExchange.from_settings().diagnose,
-                hint=SecretsExchange.diagnose_hint,
-            ),
+    probes = [
+        run_check("db", lambda: _ping_db(session), hint="check_database_url_and_engine"),
+        run_check("provider", _provider_probe, hint=provider_hint, timeout=provider_timeout),
+        run_check(
+            "exchange",
+            SecretsExchange.from_settings().diagnose,
+            hint=SecretsExchange.diagnose_hint,
         ),
     ]
     if tailnet:
-        tasks.append(
-            asyncio.ensure_future(
-                run_check("tailscale", _tailscale_probe, hint=Tailscale.diagnose_hint),
-            )
-        )
-    checks = await asyncio.gather(*tasks)
+        probes.append(run_check("tailscale", _tailscale_probe, hint=Tailscale.diagnose_hint))
+    checks = await asyncio.gather(*probes)
     ok = all(check.status == "ok" for check in checks)
     return DoctorOut(
         ok=ok,

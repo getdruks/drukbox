@@ -1,17 +1,11 @@
 from pydantic import Field
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import SettingsConfigDict
 
-from core.settings import get_secrets_dir
+from core.settings import ProviderSettings
 
 
-class DaytonaSettings(BaseSettings):
-    model_config = SettingsConfigDict(
-        env_file=".env",
-        env_prefix="DAYTONA_",
-        extra="ignore",
-        hide_input_in_errors=True,
-        secrets_dir=get_secrets_dir(),
-    )
+class DaytonaSettings(ProviderSettings):
+    model_config = SettingsConfigDict(env_prefix="DAYTONA_")
 
     api_key: str
     default_image: str

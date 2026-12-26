@@ -1,20 +1,13 @@
 from pydantic import Field
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import SettingsConfigDict
 
-from core.settings import get_secrets_dir
+from core.settings import ProviderSettings
 
 
-class ExeSettings(BaseSettings):
+class ExeSettings(ProviderSettings):
     """exe.dev provider configuration."""
 
-    model_config = SettingsConfigDict(
-        env_file=".env",
-        env_file_encoding="utf-8",
-        env_prefix="EXE_",
-        extra="ignore",
-        hide_input_in_errors=True,
-        secrets_dir=get_secrets_dir(),
-    )
+    model_config = SettingsConfigDict(env_prefix="EXE_")
 
     api_url: str = Field(
         default="https://exe.dev",

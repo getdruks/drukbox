@@ -135,8 +135,8 @@ class HostCreate(BaseModel):
         reserved_keys = sorted(RESERVED_HOST_ENV_KEYS.intersection(env))
         if reserved_keys:
             raise ValueError(f"reserved env keys are not allowed: {', '.join(reserved_keys)}")
-        # Every provider persists env through /etc/environment. persist raises
-        # for any entry pam_env would change or drop.
+        # One env rule for every provider. get_persist raises for any entry that pam_env,
+        # which reads /etc/environment, would change or drop.
         environment.get_persist(env)
         return env
 

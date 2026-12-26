@@ -1,7 +1,7 @@
 import abc
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import ClassVar, NamedTuple, Self
+from typing import ClassVar, Generic, NamedTuple, Protocol, Self, TypeVar
 
 import asyncssh
 
@@ -11,7 +11,6 @@ from providers.exceptions import ProviderTransportError
 
 @dataclass(frozen=True)
 class VMCreateResult:
-    provider_id: str
     name: str
     ssh_username: str
     # Empty when the VM has no address of its own.
@@ -67,8 +66,17 @@ class SandboxProcess(abc.ABC):
     async def aclose(self) -> None: ...  # pragma: no cover
 
 
-class VMProvider(abc.ABC):
+class VMSettings(Protocol):
+    default_image: str
+    bootstrap_ssh_timeout_seconds: float
+
+
+SettingsT = TypeVar("SettingsT", bound=VMSettings)
+
+
+class VMProvider(abc.ABC, Generic[SettingsT]):
     name: ClassVar[str]
+    settings: SettingsT
     secrets: SecretInjectionCapability = ProxyInjection()
     # None when the hosts have an sshd of their own and no gateway.
     gateway_process_class: ClassVar[type[SandboxProcess] | None] = None
@@ -90,12 +98,12 @@ class VMProvider(abc.ABC):
     def from_settings(cls) -> Self: ...
 
     @property
-    @abc.abstractmethod
-    def default_image(self) -> str: ...
+    def default_image(self) -> str:
+        return self.settings.default_image
 
     @property
-    @abc.abstractmethod
-    def bootstrap_ssh_timeout_seconds(self) -> float: ...
+    def bootstrap_ssh_timeout_seconds(self) -> float:
+        return self.settings.bootstrap_ssh_timeout_seconds
 
     @abc.abstractmethod
     async def create_vm(

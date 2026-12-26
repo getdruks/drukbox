@@ -4,6 +4,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from providers.exceptions import ProviderNotFoundError, ProviderTransportError
+from providers.exoscale.api import ExoscaleAPI
 from providers.exoscale.exceptions import ExoscaleTransportError
 from providers.exoscale.provider import ExoscaleProvider
 from providers.exoscale.settings import ExoscaleSettings
@@ -42,7 +43,6 @@ async def test_create_vm_mints_key_and_returns_public_ip_and_private_key():
     api.ensure_ssh_key.assert_awaited_once()
     key_kwargs = api.ensure_ssh_key.await_args.kwargs
     assert key_kwargs["name"] == "drukbox-sb-test"
-    assert key_kwargs["labels"] == {"managed-by": "drukbox", "drukbox-host-name": "sb-test"}
 
     instance_kwargs = api.create_instance.await_args.kwargs
     assert instance_kwargs["name"] == "sb-test"
@@ -54,7 +54,7 @@ async def test_create_vm_mints_key_and_returns_public_ip_and_private_key():
     assert result.ssh_host == "198.51.100.7"
     assert result.ssh_port == 22
     assert result.ssh_username == "ubuntu"
-    assert result.private_key is not None
+    assert result.private_key
     assert "-----BEGIN OPENSSH PRIVATE KEY-----" in result.private_key
 
 
@@ -90,19 +90,8 @@ async def test_create_vm_passes_disk_gb():
     assert api.create_instance.await_args.kwargs["disk_gb"] == 80
 
 
-@pytest.mark.asyncio
-async def test_create_vm_uses_default_disk_gb_from_settings():
-    api = _api_mock()
-    provider = ExoscaleProvider(api, _settings(disk_gb=60))
-
-    await provider.create_vm(
-        name="sb-test",
-        image="Linux Ubuntu 24.04 LTS 64-bit",
-        env={},
-        setup_script="echo hi",
-    )
-
-    assert api.create_instance.await_args.kwargs["disk_gb"] == 60
+def test_api_from_settings_carries_the_disk_gb_default():
+    assert ExoscaleAPI.from_settings(_settings(disk_gb=60)).disk_gb == 60
 
 
 @pytest.mark.asyncio

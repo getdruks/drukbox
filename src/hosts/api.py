@@ -142,10 +142,7 @@ async def delete_host(
 ) -> Response:
     try:
         await service.delete_host(host_id, service_account=service_account)
-    except (provider_exceptions.ProviderError, NetworkError) as exc:
+    except (provider_exceptions.ProviderError, NetworkError, SQLAlchemyError) as exc:
         logger.exception("unexpected error deleting sandbox host")
-        raise HostTeardownError("host teardown could not be completed") from exc
-    except SQLAlchemyError as exc:
-        logger.exception("unexpected database error during host teardown")
         raise HostTeardownError("host teardown could not be completed") from exc
     return Response(status_code=status.HTTP_204_NO_CONTENT)

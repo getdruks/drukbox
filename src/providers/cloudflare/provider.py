@@ -9,7 +9,7 @@ from .api import CloudflareAPI
 from .settings import CloudflareSettings
 
 
-class CloudflareProvider(VMProvider):
+class CloudflareProvider(VMProvider[CloudflareSettings]):
     name: ClassVar[str] = "cloudflare"
     diagnose_hint: ClassVar[str] = "check_cloudflare_worker_and_tailscale_settings"
     # The container has no public SSH address.
@@ -27,14 +27,6 @@ class CloudflareProvider(VMProvider):
     def from_settings(cls) -> Self:
         settings = CloudflareSettings()  # pyright: ignore[reportCallIssue]
         return cls(CloudflareAPI(settings), settings, service_label=get_settings().service_label)
-
-    @property
-    def default_image(self) -> str:
-        return self.settings.default_image
-
-    @property
-    def bootstrap_ssh_timeout_seconds(self) -> float:
-        return self.settings.bootstrap_ssh_timeout_seconds
 
     async def create_vm(
         self,
@@ -56,7 +48,7 @@ class CloudflareProvider(VMProvider):
             script=environment.get_cloud_init(setup_script or "", env),
             label=self.service_label,
         )
-        return VMCreateResult(provider_id=name, name=name, ssh_username="root")
+        return VMCreateResult(name=name, ssh_username="root")
 
     async def delete_vm(self, name: str) -> None:
         await self.api.delete_sandbox(name)

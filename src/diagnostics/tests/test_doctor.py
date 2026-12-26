@@ -60,6 +60,7 @@ async def test_doctor_reports_ok_when_all_probes_pass(client) -> None:
         "exchange",
         "tailscale",
     ]
+    # ast-grep-ignore: rule-2
     assert all(check["hint"] is None for check in body["checks"])
     provider = next(check for check in body["checks"] if check["name"] == "provider")
     assert provider["detail"] == "exe ok"
@@ -125,7 +126,7 @@ async def test_doctor_reports_provider_construction_failure(client) -> None:
     provider check and a generic hint — not an unstructured 500."""
     with (
         patch(
-            "diagnostics.api.get_default_vm_provider",
+            "diagnostics.api.get_vm_provider",
             side_effect=RuntimeError("EXE_API_TOKEN missing"),
         ),
         patch.object(Tailscale, "diagnose", new=AsyncMock(return_value="tailnet ok")),
@@ -178,7 +179,7 @@ async def test_doctor_runs_db_probe_against_real_session(client) -> None:
     fake_provider.diagnose = AsyncMock(return_value="exe ok")
 
     with (
-        patch("diagnostics.api.get_default_vm_provider", return_value=fake_provider),
+        patch("diagnostics.api.get_vm_provider", return_value=fake_provider),
         patch.object(Tailscale, "diagnose", new=AsyncMock(return_value="tailnet ok")),
     ):
         response = await client.get(

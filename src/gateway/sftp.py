@@ -10,8 +10,7 @@ from asyncssh.packet import SSHPacket
 
 from gateway.backend import SandboxSftpBackend
 
-# The SFTP protocol version drukbox speaks upstream and to callers. A stat
-# with these flags asks the server for every attribute it knows.
+# A stat with these flags asks the server for every attribute it knows.
 _STAT_ALL = 0x8000_01FD
 
 

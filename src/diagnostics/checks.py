@@ -25,38 +25,19 @@ async def run_check(
     hint: str | None = None,
     timeout: float = DEFAULT_CHECK_TIMEOUT_SECONDS,
 ) -> Check:
-    """Time-box an async probe and convert outcome into a :class:`Check`.
-
-    ``func`` returns a short detail string (or ``None``) on success. Any raised
-    exception, plus timeouts, become ``status="fail"`` carrying ``hint`` — the
-    owner-supplied remediation slug. The probe owner (provider / network /
-    route) supplies its own hint; this helper is purely mechanical and knows
-    nothing about who it is checking.
-    """
+    """Time-box an async probe: an exception or a timeout becomes a failed Check with ``hint``."""
     start = time.monotonic()
+    status: CheckStatus = "fail"
     try:
         detail = await asyncio.wait_for(func(), timeout=timeout)
+        status, hint = "ok", None
     except TimeoutError:
         # asyncio.wait_for's TimeoutError stringifies to "", which would surface
         # as a failed check with an empty detail. Name the timeout instead.
-        latency_ms = int((time.monotonic() - start) * 1000)
-        return Check(
-            name=name,
-            status="fail",
-            detail=f"timed out after {timeout:g}s",
-            latency_ms=latency_ms,
-            hint=hint,
-        )
+        detail = f"timed out after {timeout:g}s"
     except Exception as exc:
         # Broad catch on purpose: this probe is one of many running in parallel;
         # an unhandled error here must not bring peer checks down.
-        latency_ms = int((time.monotonic() - start) * 1000)
-        return Check(
-            name=name,
-            status="fail",
-            detail=str(exc),
-            latency_ms=latency_ms,
-            hint=hint,
-        )
+        detail = str(exc)
     latency_ms = int((time.monotonic() - start) * 1000)
-    return Check(name=name, status="ok", detail=detail, latency_ms=latency_ms)
+    return Check(name=name, status=status, detail=detail, latency_ms=latency_ms, hint=hint)
