@@ -1,7 +1,10 @@
+import httpx
 import pytest
+import respx
 from pydantic import ValidationError
 
 from host_secrets.schemas import SecretEntry
+from secrets_exchange.secrets import Secret
 
 
 def _issuer(**overrides: object) -> dict[str, object]:
@@ -118,6 +121,18 @@ def test_issuer_accepts_http_inside_the_deployment_and_https_anywhere(url: str) 
     assert entry.issuer and str(entry.issuer.url) == url
 
 
+@pytest.mark.parametrize("refresh", ["9999999s", "9999999m", "9999999h", "999999d"])
+@respx.mock
+async def test_the_longest_refresh_intervals_give_a_valid_expiry(refresh: str) -> None:
+    entry = SecretEntry.model_validate({"issuer": _issuer(refresh=refresh)})
+    respx.get("https://mint.example.test/token").respond(json={"value": "x"})
+
+    async with httpx.AsyncClient() as client:
+        secret = await Secret.fetch(entry.to_storage()["issuer"], client)
+
+    assert secret.expires_at
+
+
 @pytest.mark.parametrize(
     "issuer",
     [
@@ -127,6 +142,8 @@ def test_issuer_accepts_http_inside_the_deployment_and_https_anywhere(url: str) 
         _issuer(headers={"Authorization": "Bearer secret\n"}),
         _issuer(refresh="0m"),
         _issuer(refresh="50minutes"),
+        _issuer(refresh="10000000h"),
+        _issuer(refresh="1000000d"),
         _issuer(headers={}),
     ],
 )
