@@ -113,6 +113,9 @@ class SandboxSftpBackend:
             if self._idle_closer:
                 self._idle_closer.cancel()
                 self._idle_closer = None
+            if self._recv_task and self._recv_task.done():
+                # The sandbox's SFTP server ended, so this handler answers nothing.
+                await self._teardown()
             if not self._handler:
                 await self._open()
             assert self._handler
