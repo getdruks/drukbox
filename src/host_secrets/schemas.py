@@ -18,7 +18,8 @@ HOST_PATTERN = (
     r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$"
 )
 SECRET_NAME_PATTERN = r"^[a-z][a-z0-9_-]{0,63}$"
-REFRESH_PATTERN = r"^[1-9][0-9]*[smhd]$"
+# The digits are limited so that now plus the interval is always a valid date.
+REFRESH_PATTERN = r"^[1-9][0-9]{0,6}[smh]$|^[1-9][0-9]{0,5}d$"
 
 SecretValue = Annotated[SecretStr, Field(min_length=1)]
 HeaderName = Annotated[str, StringConstraints(pattern=r"^[!#$%&'*+.^_`|~0-9A-Za-z-]+$")]
