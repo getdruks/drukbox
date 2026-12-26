@@ -102,11 +102,31 @@ async def test_aclose_releases_the_terminal_descriptor(monkeypatch):
         "sb-test", command=None, terminal=TerminalSize(columns=80, rows=24)
     )
     master = session._pty_master
-    assert master is not None
+    assert master
     await session.aclose()
 
     with pytest.raises(OSError):
         os.fstat(master)
+
+
+async def test_a_terminal_session_receives_output_on_a_reused_descriptor(monkeypatch):
+    monkeypatch.setattr(
+        "providers.docker_sbx.process.asyncio.create_subprocess_exec",
+        _stub_sbx_with("echo ready; exec sleep 30", {}),
+    )
+    terminal = TerminalSize(columns=80, rows=24)
+
+    first = await SbxExecProcess.open("sb-test", command=None, terminal=terminal)
+    descriptor = first._pty_master
+    await first.receive(4096)
+    await first.aclose()
+    second = await SbxExecProcess.open("sb-test", command=None, terminal=terminal)
+
+    try:
+        assert second._pty_master == descriptor
+        assert b"ready" in await asyncio.wait_for(second.receive(4096), timeout=5)
+    finally:
+        await second.aclose()
 
 
 def test_session_prepares_the_per_host_home_before_the_command():

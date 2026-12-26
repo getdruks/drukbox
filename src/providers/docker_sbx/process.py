@@ -23,6 +23,8 @@ def _session_script(name: str, command: str | None, user: str) -> str:
     # the session with `su -m`, also for root, which keeps the exported HOME
     # and, through PAM, applies /etc/environment.
     home = f"/home/{name}"
+    # An empty command is a command that does nothing, not a login shell.
+    # ast-grep-ignore: rule-2
     payload = command if command is not None else "exec bash -l"
     owner = shlex.quote(user)
     prepare = f"mkdir -p {home} && cd {home} && export HOME={home}"
@@ -42,12 +44,14 @@ class SbxExecProcess(SandboxProcess):
         reader: asyncio.StreamReader,
         writer: asyncio.StreamWriter,
         pty_master: int | None,
+        pty_transport: asyncio.ReadTransport | None,
         stderr_reader: asyncio.StreamReader | None,
     ) -> None:
         self._process = process
         self._reader = reader
         self._writer = writer
         self._pty_master = pty_master
+        self._pty_transport = pty_transport
         self._stderr_reader = stderr_reader
 
     @classmethod
@@ -95,8 +99,8 @@ class SbxExecProcess(SandboxProcess):
             raise
         finally:
             os.close(slave)
-        reader, writer = await _connect_pty_master(master)
-        return cls(process, reader, writer, master, stderr_reader=None)
+        reader, writer, transport = await _connect_pty_master(master)
+        return cls(process, reader, writer, master, transport, stderr_reader=None)
 
     @classmethod
     async def _open_with_pipes(
@@ -112,12 +116,13 @@ class SbxExecProcess(SandboxProcess):
             env=environment,
             start_new_session=True,
         )
-        assert process.stdout is not None and process.stdin is not None
+        assert process.stdout and process.stdin
         return cls(
             process,
             process.stdout,
             process.stdin,
             pty_master=None,
+            pty_transport=None,
             stderr_reader=process.stderr,
         )
 
@@ -131,50 +136,56 @@ class SbxExecProcess(SandboxProcess):
     async def receive_stderr(self, max_bytes: int) -> bytes:
         # A terminal merges every stream; pipe mode keeps stderr separate,
         # and the sbx wake banner arrives there.
-        if self._stderr_reader is None:
-            return b""
-        return await self._stderr_reader.read(max_bytes)
+        if self._stderr_reader:
+            return await self._stderr_reader.read(max_bytes)
+        return b""
 
     def send(self, data: bytes) -> None:
         self._writer.write(data)
 
     def send_eof(self) -> None:
         # A PTY has no end-of-input signal.
-        if self._pty_master is None:
+        if not self._pty_master:
             self._writer.write_eof()
 
     def resize(self, size: TerminalSize) -> None:
-        if self._pty_master is None:
-            return
-        _set_terminal_size(self._pty_master, size)
+        if self._pty_master:
+            _set_terminal_size(self._pty_master, size)
 
     async def wait(self) -> int:
         return await self._process.wait()
 
     async def aclose(self) -> None:
+        # ast-grep-ignore: rule-2
         if self._process.returncode is None:
             with contextlib.suppress(ProcessLookupError):
                 self._process.terminate()
         with contextlib.suppress(OSError):
             self._writer.close()
+        # The event loop must stop its watch before the descriptor closes. If
+        # not, a later session that gets the same number receives no output.
+        if self._pty_transport:
+            self._pty_transport.close()
         # No stream owns the PTY master descriptor; it leaks without this.
-        if self._pty_master is not None:
+        if self._pty_master:
             with contextlib.suppress(OSError):
                 os.close(self._pty_master)
             self._pty_master = None
         await self._process.wait()
 
 
-async def _connect_pty_master(master: int) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
+async def _connect_pty_master(
+    master: int,
+) -> tuple[asyncio.StreamReader, asyncio.StreamWriter, asyncio.ReadTransport]:
     loop = asyncio.get_running_loop()
     reader = asyncio.StreamReader()
-    await loop.connect_read_pipe(
+    read_transport, _ = await loop.connect_read_pipe(
         lambda: asyncio.StreamReaderProtocol(reader),
         os.fdopen(master, "rb", buffering=0, closefd=False),
     )
-    transport, protocol = await loop.connect_write_pipe(
+    write_transport, protocol = await loop.connect_write_pipe(
         asyncio.streams.FlowControlMixin,
         os.fdopen(os.dup(master), "wb", buffering=0),
     )
-    writer = asyncio.StreamWriter(transport, protocol, reader, loop)
-    return reader, writer
+    writer = asyncio.StreamWriter(write_transport, protocol, reader, loop)
+    return reader, writer, read_transport
