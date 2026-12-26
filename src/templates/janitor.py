@@ -1,4 +1,3 @@
-import contextlib
 import logging
 from datetime import timedelta
 
@@ -8,9 +7,6 @@ from core.database import async_session_factory
 from core.exceptions import ResourceNotFoundError
 from core.settings import get_settings
 from hosts.service import utc_now
-from providers.capabilities import TemplateCapability, resolve_capability
-from providers.exceptions import ProviderNotFoundError
-from providers.registry import get_vm_provider
 from templates.models import Template, TemplateStatus
 from templates.service import TemplateService, reapable
 
@@ -73,34 +69,13 @@ async def reap_templates() -> None:
 
 
 async def delete_abandoned_builders() -> None:
-    """A build whose process died leaves its builder at the provider, billed. With
-    no build of a provider in flight, every builder it has is one of those."""
     async with async_session_factory() as session:
         providers = list((await session.execute(select(Template.provider).distinct())).scalars())
 
     for provider in providers:
         try:
-            vm = get_vm_provider(provider)
-            # The builders come first: one that a build makes after the check below
-            # is not among them.
-            builders = await resolve_capability(vm, TemplateCapability).find_builders()
             async with async_session_factory() as session:
-                building = await session.scalar(
-                    select(Template.id)
-                    .where(Template.provider == provider)
-                    .where(Template.status == TemplateStatus.BUILDING.value)
-                    .limit(1)
-                )
-            if building:
-                continue
-            for builder in builders:
-                with contextlib.suppress(ProviderNotFoundError):
-                    await vm.delete_vm(builder)
-                    logger.info(
-                        "template janitor: deleted abandoned builder: provider=%s builder=%s",
-                        provider,
-                        builder,
-                    )
+                await TemplateService(session).delete_abandoned_builders(provider)
         except Exception:
             logger.exception(
                 "template janitor: failed to delete abandoned builders: provider=%s", provider

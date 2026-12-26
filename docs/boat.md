@@ -82,7 +82,8 @@ A template is a Boat saved snapshot. `POST /templates` with
    create response was lost is found by its name,
    `SERVICE_LABEL:template-builder:<id>`. A deletion that fails, or a build
    whose process dies, leaves the builder behind. The janitor deletes every
-   builder once no Boat build is in flight.
+   builder once no Boat build is in flight, and so does the deletion of a
+   template.
 
 A failed script fails the template. Its exit status and the end of its
 output are in `last_error`. A snapshot status other than `saving` or `ready`
