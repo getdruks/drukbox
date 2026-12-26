@@ -60,9 +60,12 @@ implement:
   string; raise on failure and let the orchestrator classify it
 - `aclose()`
 
-Translate every exception at this boundary: catch the package's types
-and re-raise `providers.exceptions.ProviderTransportError` /
-`ProviderNotFoundError`. Nothing outside the package may import the
+Make each exception of the package a subclass of a type in
+`providers.exceptions`, such as `ProviderTransportError`, as
+`providers/hetzner/exceptions.py` does. Then an error needs no translation.
+Subclass `ProviderNotFoundError` only for an error that proves the VM or the
+image is gone, because a teardown reads it as success. Translate errors of
+other libraries, such as `OSError`. Nothing outside the package may import the
 provider's exception types.
 
 Tag created resources with `SERVICE_LABEL` (default `drukbox`) so

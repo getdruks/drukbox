@@ -8,11 +8,11 @@ from core.settings import get_settings
 from providers import environment
 from providers.base import VMCreateResult, VMProvider
 from providers.capabilities import Egress
-from providers.exceptions import ProviderNotFoundError, ProviderTransportError
+from providers.exceptions import ProviderNotFoundError
 from providers.ssh_keys import generate_ed25519_keypair
 
 from .api import AwsAPI
-from .exceptions import AwsProviderError, AwsVMNotFoundError
+from .exceptions import AwsProviderError
 from .settings import AwsSettings
 
 logger = logging.getLogger(__name__)
@@ -66,10 +66,7 @@ class AWSProvider(VMProvider[AwsSettings]):
         if image.startswith("ami-"):
             ami_id = image
         else:
-            try:
-                ami_id = await self.api.resolve_ssm_parameter(image)
-            except AwsProviderError as exc:
-                raise ProviderTransportError(str(exc)) from exc
+            ami_id = await self.api.resolve_ssm_parameter(image)
 
         tags = {
             "Name": name,
@@ -88,18 +85,15 @@ class AWSProvider(VMProvider[AwsSettings]):
         else:
             key_name = f"drukbox-{name}"
             private_key, public_key = generate_ed25519_keypair()
-            try:
-                await self.api.import_key_pair(
-                    key_name=key_name, public_key_openssh=public_key, tags=tags
-                )
-            except AwsProviderError as exc:
-                raise ProviderTransportError(str(exc)) from exc
+            await self.api.import_key_pair(
+                key_name=key_name, public_key_openssh=public_key, tags=tags
+            )
             associate_public_ip = True
             try:
                 security_group_id = await self._resolve_security_group_id()
-            except AwsProviderError as exc:
+            except AwsProviderError:
                 await self.api.delete_key_pair(key_name)
-                raise ProviderTransportError(str(exc)) from exc
+                raise
 
         user_data = environment.get_cloud_init(setup_script or "", env)
         try:
@@ -116,28 +110,26 @@ class AWSProvider(VMProvider[AwsSettings]):
                 security_group_id=security_group_id,
                 instance_profile=self.settings.instance_profile,
             )
-        except AwsProviderError as exc:
+        except AwsProviderError:
             if key_name:
                 await self.api.delete_key_pair(key_name)
-            raise ProviderTransportError(str(exc)) from exc
+            raise
 
         if self.tailnet:
             ssh_host = ""
         else:
-            try:
-                # The public IP literal, never the public DNS name: EC2 public
-                # DNS is split-horizon and resolves to the private IP inside
-                # the VPC — a source path the managed SG's detected egress /32
-                # never matches. Dials to the literal hairpin via the IGW and
-                # arrive from the same IP the detector saw.
-                ssh_host = await self.api.wait_for_running_with_ip(instance_id)
-            except AwsProviderError as exc:
-                # No teardown here: the instance exists and is tagged, so the
-                # janitor reaps it (and its key pair) via tag-based delete_vm
-                # when the errored host expires. The pre-instance failures above
-                # delete the key pair inline only because there's no tagged
-                # instance for the janitor to find.
-                raise ProviderTransportError(str(exc)) from exc
+            # The public IP literal, never the public DNS name: EC2 public
+            # DNS is split-horizon and resolves to the private IP inside
+            # the VPC — a source path the managed SG's detected egress /32
+            # never matches. Dials to the literal hairpin via the IGW and
+            # arrive from the same IP the detector saw.
+            #
+            # No teardown on a failure: the instance exists and is tagged, so the
+            # janitor reaps it (and its key pair) via tag-based delete_vm
+            # when the errored host expires. The pre-instance failures above
+            # delete the key pair inline only because there's no tagged
+            # instance for the janitor to find.
+            ssh_host = await self.api.wait_for_running_with_ip(instance_id)
 
         return VMCreateResult(
             name=name,
@@ -148,18 +140,13 @@ class AWSProvider(VMProvider[AwsSettings]):
         )
 
     async def delete_vm(self, name: str) -> None:
-        try:
-            instance_id = await self.api.find_instance_id_by_tag_name(
-                name, managed_by=self._service_label
-            )
-            if not instance_id:
-                raise ProviderNotFoundError(f"aws VM '{name}' was not found")
-            await self.api.terminate_instance(instance_id)
-            await self.api.delete_key_pair(f"drukbox-{name}")
-        except AwsVMNotFoundError as exc:
-            raise ProviderNotFoundError(str(exc)) from exc
-        except AwsProviderError as exc:
-            raise ProviderTransportError(str(exc)) from exc
+        instance_id = await self.api.find_instance_id_by_tag_name(
+            name, managed_by=self._service_label
+        )
+        if not instance_id:
+            raise ProviderNotFoundError(f"aws VM '{name}' was not found")
+        await self.api.terminate_instance(instance_id)
+        await self.api.delete_key_pair(f"drukbox-{name}")
 
     async def aclose(self) -> None:
         """Each AWS call opens and closes its own client."""

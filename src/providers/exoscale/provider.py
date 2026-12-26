@@ -4,7 +4,7 @@ from core.settings import get_settings
 from providers import environment
 from providers.base import VMCreateResult, VMProvider
 from providers.capabilities import Egress
-from providers.exceptions import ProviderNotFoundError, ProviderTransportError
+from providers.exceptions import ProviderNotFoundError
 from providers.ssh_keys import generate_ed25519_keypair
 
 from .api import ExoscaleAPI
@@ -56,10 +56,7 @@ class ExoscaleProvider(VMProvider[ExoscaleSettings]):
         key_name = f"drukbox-{name}"
         private_key, public_key = generate_ed25519_keypair()
         labels = {"managed-by": self._service_label, "drukbox-host-name": name}
-        try:
-            await self.api.ensure_ssh_key(name=key_name, public_key=public_key)
-        except ExoscaleProviderError as exc:
-            raise ProviderTransportError(str(exc)) from exc
+        await self.api.ensure_ssh_key(name=key_name, public_key=public_key)
 
         user_data = environment.get_cloud_init(setup_script or "", env)
         try:
@@ -72,14 +69,11 @@ class ExoscaleProvider(VMProvider[ExoscaleSettings]):
                 user_data=user_data,
                 labels=labels,
             )
-        except ExoscaleProviderError as exc:
+        except ExoscaleProviderError:
             await self.api.delete_ssh_key(key_name)
-            raise ProviderTransportError(str(exc)) from exc
+            raise
 
-        try:
-            ssh_host = await self.api.wait_for_running_with_ip(instance_id)
-        except ExoscaleProviderError as exc:
-            raise ProviderTransportError(str(exc)) from exc
+        ssh_host = await self.api.wait_for_running_with_ip(instance_id)
 
         return VMCreateResult(
             name=name,
@@ -96,14 +90,11 @@ class ExoscaleProvider(VMProvider[ExoscaleSettings]):
         # short-circuit when an earlier teardown removed the instance but not the
         # key. delete_instance treats a 404 as success, so a None lookup is the
         # only not-found signal.
-        try:
-            await self.api.delete_ssh_key(f"drukbox-{name}")
-            instance_id = await self.api.find_instance_id_by_name(name)
-            if not instance_id:
-                raise ProviderNotFoundError(f"exoscale VM '{name}' was not found")
-            await self.api.delete_instance(instance_id)
-        except ExoscaleProviderError as exc:
-            raise ProviderTransportError(str(exc)) from exc
+        await self.api.delete_ssh_key(f"drukbox-{name}")
+        instance_id = await self.api.find_instance_id_by_name(name)
+        if not instance_id:
+            raise ProviderNotFoundError(f"exoscale VM '{name}' was not found")
+        await self.api.delete_instance(instance_id)
 
     async def aclose(self) -> None:
         await self.api.aclose()
