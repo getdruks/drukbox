@@ -91,15 +91,18 @@ async def healthz() -> dict[str, str]:
 @app.get("/upstreams")
 async def upstreams(session: Annotated[AsyncSession, Depends(get_session)]) -> list[str]:
     """The proxy terminates TLS for these only."""
-    hosts = (await session.execute(select(Host).where(Host.is_active))).scalars()
-    return sorted(
-        {
-            upstream.host
-            for host in hosts
-            for name, entry in host.secrets.items()
-            for upstream in catalog.service(name, entry).upstreams
-        }
-    )
+    names: set[str] = set()
+    for host in (await session.execute(select(Host).where(Host.is_active))).scalars():
+        try:
+            names.update(
+                upstream.host
+                for name, entry in host.secrets.items()
+                for upstream in catalog.service(name, entry).upstreams
+            )
+        except SecretDecryptError as exc:
+            # The proxy needs the list for every other host.
+            logger.error("the secrets of host %s could not be read: %s", host.name, exc)
+    return sorted(names)
 
 
 @app.get("/authorize")
