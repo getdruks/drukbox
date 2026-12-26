@@ -28,10 +28,14 @@ class FakeProcess(SandboxProcess):
         self.command = command
         self.terminal = terminal
         self.sent = bytearray()
+        self.closed = asyncio.Event()
         self._caller_done = asyncio.Event()
         self._announced = False
 
     async def receive(self, max_bytes: int) -> bytes:
+        if self.command == "yes":
+            await asyncio.sleep(0.01)
+            return b"yes"
         if self._announced:
             await self._caller_done.wait()
             return b""
@@ -59,6 +63,7 @@ class FakeProcess(SandboxProcess):
 
     async def aclose(self) -> None:
         self._caller_done.set()
+        self.closed.set()
 
 
 @pytest.fixture
@@ -346,6 +351,34 @@ async def test_gateway_streams_binary_stdin_to_an_exec_and_delivers_the_status(
 
     assert result.exit_status == 4
     assert target.read_bytes() == payload
+
+
+async def test_gateway_keeps_the_input_open_after_a_signal(forwarding_caller):
+    session = await forwarding_caller.create_process("read-input")
+    session.send_signal("INT")
+    session.stdin.write("after\n")
+
+    assert (await asyncio.wait_for(session.wait(), 5)).exit_status == 7
+    assert bytes(FakeProcess.opened[-1].sent) == b"after\n"
+
+
+async def test_gateway_closes_the_process_of_a_caller_that_drops_the_connection(forwarding_caller):
+    session = await forwarding_caller.create_process("wait")
+    await session.stdout.readexactly(len("ran:wait"))
+
+    forwarding_caller.abort()
+
+    await asyncio.wait_for(FakeProcess.opened[-1].closed.wait(), 5)
+
+
+async def test_gateway_keeps_the_connection_when_a_caller_leaves_one_session(forwarding_caller):
+    endless = await forwarding_caller.create_process("yes")
+    await endless.stdout.readexactly(len("yes"))
+    endless.close()
+
+    await asyncio.wait_for(FakeProcess.opened[-1].closed.wait(), 5)
+
+    assert (await forwarding_caller.run("true", input="\n")).exit_status == 7
 
 
 async def test_gateway_forwards_a_channel_to_sandbox_loopback(forwarding_caller, loopback_service):
