@@ -1,6 +1,7 @@
 from typing import Annotated, Any, Self
 
 from pydantic import (
+    AfterValidator,
     BaseModel,
     ConfigDict,
     Field,
@@ -11,7 +12,7 @@ from pydantic import (
     model_validator,
 )
 
-from host_secrets.catalog import BEARER_HEADER, BEARER_PREFIX, BUILT_IN_HOSTS, SERVICE_FIELDS
+from host_secrets import catalog
 
 HOST_PATTERN = (
     r"^(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)*"
@@ -21,7 +22,16 @@ SECRET_NAME_PATTERN = r"^[a-z][a-z0-9_-]{0,63}$"
 # The digits are limited so that now plus the interval is always a valid date.
 REFRESH_PATTERN = r"^[1-9][0-9]{0,6}[smh]$|^[1-9][0-9]{0,5}d$"
 
-SecretValue = Annotated[SecretStr, Field(min_length=1)]
+
+def refuse_unprintable(value: SecretStr) -> SecretStr:
+    secret = value.get_secret_value()
+    if not (secret.isascii() and secret.isprintable()):
+        raise ValueError("a secret goes into an HTTP header, so it must be printable ASCII")
+    return value
+
+
+SecretValue = Annotated[SecretStr, Field(min_length=1), AfterValidator(refuse_unprintable)]
+HeaderPrefix = Annotated[str, StringConstraints(pattern=r"^[ -~]*$")]
 HeaderName = Annotated[str, StringConstraints(pattern=r"^[!#$%&'*+.^_`|~0-9A-Za-z-]+$")]
 EnvironmentVariable = Annotated[str, StringConstraints(pattern=r"^[A-Za-z_][A-Za-z0-9_]*$")]
 
@@ -42,15 +52,6 @@ class SecretIssuer(BaseModel):
             raise ValueError("issuer URL must not contain a fragment")
         return url
 
-    @field_validator("headers")
-    @classmethod
-    def refuse_control_characters(cls, headers: dict[str, SecretStr]) -> dict[str, SecretStr]:
-        for value in headers.values():
-            secret = value.get_secret_value()
-            if not (secret.isascii() and secret.isprintable()):
-                raise ValueError("issuer header values must be printable ASCII")
-        return headers
-
     def to_storage(self) -> dict[str, Any]:
         return {
             "url": str(self.url),
@@ -64,8 +65,8 @@ class SecretEntry(BaseModel):
 
     host: str | None = Field(default=None, max_length=253, pattern=HOST_PATTERN)
     auth_variable: EnvironmentVariable | None = None
-    auth_header: HeaderName = BEARER_HEADER
-    auth_prefix: str = BEARER_PREFIX
+    auth_header: HeaderName = catalog.BEARER_HEADER
+    auth_prefix: HeaderPrefix = catalog.BEARER_PREFIX
     value: SecretValue | None = None
     issuer: SecretIssuer | None = None
 
@@ -82,7 +83,10 @@ class SecretEntry(BaseModel):
         if bool(self.value) == bool(self.issuer):
             raise ValueError("provide exactly one of value or issuer")
 
-        custom = SERVICE_FIELDS & self.model_fields_set and self.host not in BUILT_IN_HOSTS
+        custom = (
+            catalog.SERVICE_FIELDS & self.model_fields_set
+            and self.host not in catalog.BUILT_IN_HOSTS
+        )
         if custom and not (self.host and self.auth_variable):
             raise ValueError("a custom service needs host and auth_variable")
         return self
@@ -90,10 +94,10 @@ class SecretEntry(BaseModel):
     def to_storage(self) -> dict[str, Any]:
         # A built-in host carries the whole service, so the entry keeps only the host.
         entry: dict[str, Any] = {}
-        if self.host in BUILT_IN_HOSTS:
+        if self.host in catalog.BUILT_IN_HOSTS:
             entry = {"host": self.host}
         elif self.host:
-            entry = self.model_dump(include=set(SERVICE_FIELDS))
+            entry = self.model_dump(include=set(catalog.SERVICE_FIELDS))
         if self.value:
             entry["value"] = self.value.get_secret_value()
         elif self.issuer:
