@@ -439,8 +439,10 @@ settings. The policy needs `ec2:RunInstances`,
 `sts:GetCallerIdentity`, plus — off the tailnet —
 `ec2:ImportKeyPair`, `ec2:DeleteKeyPair`, `ec2:CreateSecurityGroup`,
 `ec2:DescribeSecurityGroups`, `ec2:AuthorizeSecurityGroupIngress`,
-`ec2:DescribeSubnets` (when `AWS_SUBNET_ID` is set), and
-`ssm:GetParameter` when `AWS_DEFAULT_IMAGE` is an SSM path.
+`ec2:RevokeSecurityGroupIngress`, `ec2:DescribeSubnets` (when
+`AWS_SUBNET_ID` is set), and `ssm:GetParameter` when
+`AWS_DEFAULT_IMAGE` is an SSM path. `AWS_INSTANCE_PROFILE` also needs
+`iam:PassRole` on the role of that profile.
 Drukbox tags everything it creates with `managed-by=<SERVICE_LABEL>`,
 so write permissions can be tag-scoped.
 

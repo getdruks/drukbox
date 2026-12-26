@@ -15,6 +15,7 @@ packages = [
     "src/janitor",
     "src/networking",
     "src/providers",
+    "src/service_accounts",
     "src/templates",
 ]
 exclude = ["**/tests", "**/tests/**"]
