@@ -9,6 +9,7 @@ import pytest
 from core.database import async_session_factory
 from gateway import server as gateway_server
 from gateway.settings import GatewaySettings
+from gateway.sftp import GatewaySFTPServer
 from gateway.tests.localprocess import SFTP_SERVER, LocalProcess
 from hosts.models import Host
 
@@ -85,6 +86,27 @@ async def test_forwards_operations_to_the_sandbox(connected, tmp_path):
 
     assert got == payload
     assert (remote.stat().st_mode & 0o777) == 0o600
+
+
+def test_no_inherited_operation_reaches_the_gateways_own_disk():
+    # A new asyncssh release can add an operation that works on local files.
+    # Only these inherited names touch no file.
+    without_file_access = {
+        "channel",
+        "connection",
+        "convert_attrs",
+        "env",
+        "exit",
+        "format_group",
+        "format_longname",
+        "format_user",
+        "logger",
+        "map_path",
+        "reverse_map_path",
+    }
+    operations = {name for name in vars(asyncssh.SFTPServer) if not name.startswith("_")}
+
+    assert operations - vars(GatewaySFTPServer).keys() <= without_file_access
 
 
 async def test_an_operation_error_reaches_the_caller_and_keeps_the_session(connected, tmp_path):

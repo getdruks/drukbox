@@ -79,10 +79,17 @@ class GatewaySFTPServer(asyncssh.SFTPServer):
         async with self._backend.session() as handler:
             return handler.limits
 
+    # asyncssh's own methods do the file work on the gateway's disk. Thus each
+    # one that does not go to the sandbox is refused here, never inherited.
     def _unsupported(self, *args, **kwargs):
         raise asyncssh.SFTPOpUnsupported("not served by this gateway")
 
+    open56 = _unsupported
     fsetstat = _unsupported
+    lsetstat = _unsupported
+    fsync = _unsupported
+    statvfs = _unsupported
+    fstatvfs = _unsupported
     scandir = _unsupported
     rmdir = _unsupported
     rename = _unsupported
