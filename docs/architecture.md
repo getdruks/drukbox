@@ -133,6 +133,8 @@ the hosts the service reaches. `github` reaches `api.github.com` and
 custom entry names its own `host` and `auth_variable`. It can also set
 `auth_header` and `auth_prefix`. The default is a bearer token in
 `Authorization`. Drukbox does not consult the catalog for a custom entry.
+A value and an `auth_prefix` must be printable ASCII, since both go into a
+header.
 
 A static entry stores `value`. A refreshable entry stores `issuer`: the URL,
 the request headers, and the refresh interval. Drukbox never stores a fetched

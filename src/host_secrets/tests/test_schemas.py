@@ -107,6 +107,22 @@ def test_registration_rejects_ambiguous_or_incomplete_shapes(
         SecretEntry.model_validate(payload)
 
 
+@pytest.mark.parametrize("unprintable", ["sk-real\n", "sk\treal", "sk-real\u2019"])
+def test_a_value_that_no_header_can_carry_is_refused_unshown(unprintable: str) -> None:
+    with pytest.raises(ValidationError, match="printable ASCII") as refusal:
+        SecretEntry.model_validate({"value": unprintable})
+    assert "real" not in str(refusal.value.errors()[0]["msg"])
+    with pytest.raises(ValidationError, match="auth_prefix"):
+        SecretEntry.model_validate(
+            {
+                "host": "api.acme.test",
+                "auth_variable": "ACME_TOKEN",
+                "auth_prefix": unprintable,
+                "value": "static-secret",
+            }
+        )
+
+
 @pytest.mark.parametrize(
     "url",
     [
