@@ -8,6 +8,9 @@ file:
     group: ubuntu
     contents:
       - ssh-ed25519 AAAA goss
+  # A host with public egress loads its rules with nft.
+  /usr/sbin/nft:
+    exists: true
 process:
   sshd:
     running: true
