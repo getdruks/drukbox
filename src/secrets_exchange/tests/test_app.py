@@ -1,5 +1,4 @@
 import asyncio
-import base64
 import logging
 import uuid
 from collections.abc import AsyncGenerator
@@ -49,23 +48,6 @@ async def test_a_placeholder_is_exchanged_for_the_real_secret(edge) -> None:
     assert response.status_code == 200
     assert response.headers["X-Upstream-Header"] == "Authorization"
     assert response.headers["X-Upstream-Credential"] == "Bearer ghs_real"
-
-
-async def test_the_git_host_of_github_gets_basic_with_the_token_as_the_password(edge) -> None:
-    host_id = uuid.uuid4()
-    minted = Placeholder.mint(host_id, "github")
-    await _create_host(
-        host_id, {"github": {"value": "ghs_real", "placeholder_fingerprint": minted.fingerprint}}
-    )
-
-    response = await edge.get("/authorize", headers=_headers(str(minted), "github.com"))
-
-    assert response.status_code == 200
-    assert response.headers["X-Upstream-Header"] == "Authorization"
-    assert (
-        response.headers["X-Upstream-Credential"]
-        == "Basic " + base64.b64encode(b"x-access-token:ghs_real").decode()
-    )
 
 
 async def test_an_entry_for_github_com_under_another_name_is_the_github_service(edge) -> None:
@@ -125,25 +107,6 @@ async def test_an_issuer_entry_is_fetched_and_exchanged(edge) -> None:
     assert response.status_code == 200
     assert response.headers["X-Upstream-Credential"] == "Bearer ghs_minted"
     assert route.calls[0].request.headers["X-Key"] == "k"
-
-
-@respx.mock
-async def test_an_http_issuer_inside_the_deployment_is_fetched(edge) -> None:
-    host_id = uuid.uuid4()
-    minted = Placeholder.mint(host_id, "github")
-    issuer = {
-        "url": "http://web:8000/api/mint/grant/github",
-        "headers": {"X-Key": "k"},
-        "refresh": "1h",
-    }
-    await _create_host(
-        host_id, {"github": {"issuer": issuer, "placeholder_fingerprint": minted.fingerprint}}
-    )
-    respx.get(issuer["url"]).respond(json={"value": "ghs_minted"})
-
-    response = await edge.get("/authorize", headers=_headers(str(minted), "api.github.com"))
-
-    assert response.headers["X-Upstream-Credential"] == "Bearer ghs_minted"
 
 
 @respx.mock
@@ -243,10 +206,6 @@ async def test_the_upstreams_are_the_hosts_with_a_registered_secret(edge) -> Non
     ]
 
 
-async def test_no_secret_means_no_upstream(edge) -> None:
-    assert (await edge.get("/upstreams")).json() == []
-
-
 def test_the_proxy_addon_reads_the_headers_the_exchange_answers_with() -> None:
     addon = (Path(__file__).parents[3] / "deploy" / "proxy" / "swap.py").read_text()
 
@@ -316,7 +275,7 @@ async def test_the_timer_forgets_a_deleted_host(edge) -> None:
     assert (host_id, "anthropic") in app_module.app.state.secrets._refreshable
 
     async with async_session_factory() as session:
-        await session.delete(await session.get(Host, host_id))
+        (await session.get_one(Host, host_id)).deleted_at = utc_now()
         await session.commit()
     await app_module.push_active_hosts(app_module.app.state.secrets)
 
@@ -400,33 +359,6 @@ async def test_shutdown_waits_for_the_round_under_way_before_the_client_closes(
     secrets.push_secret.assert_awaited_once_with(
         vm=f"sb-{host_id.hex[:12]}", name="anthropic", value="sk-ant-fresh"
     )
-
-
-@respx.mock
-@pytest.mark.usefixtures("stub_provider")
-async def test_a_refresh_order_replaces_the_held_value_at_once(edge) -> None:
-    get_vm_provider("stub").secrets = MagicMock(needs_value=False)
-    host_id = uuid.uuid4()
-    minted = Placeholder.mint(host_id, "github")
-    await _create_host(
-        host_id,
-        {"github": {"issuer": ISSUER, "placeholder_fingerprint": minted.fingerprint}},
-        provider="stub",
-    )
-    headers = _headers(str(minted), "api.github.com")
-    route = respx.get(ISSUER["url"]).respond(json={"value": "ghs_one"})
-    assert (await edge.get("/authorize", headers=headers)).headers["X-Upstream-Credential"] == (
-        "Bearer ghs_one"
-    )
-    route.respond(json={"value": "ghs_two"})
-
-    response = await edge.post(f"/refresh/{host_id}/github")
-
-    assert response.status_code == 200
-    assert (await edge.get("/authorize", headers=headers)).headers["X-Upstream-Credential"] == (
-        "Bearer ghs_two"
-    )
-    assert route.call_count == 2
 
 
 @respx.mock

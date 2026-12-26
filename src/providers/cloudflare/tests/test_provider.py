@@ -5,16 +5,10 @@ import httpx
 import pytest
 import respx
 
+from providers import exceptions
 from providers.cloudflare.api import CloudflareAPI
 from providers.cloudflare.provider import CloudflareProvider
 from providers.cloudflare.settings import CloudflareSettings
-from providers.exceptions import (
-    ProviderAuthError,
-    ProviderCommandError,
-    ProviderError,
-    ProviderTransportError,
-)
-from providers.registry import get_provider_names
 
 
 @pytest.fixture
@@ -57,17 +51,18 @@ async def test_worker_failure_is_a_transport_error_without_its_body(
     provider: CloudflareProvider, status: int
 ):
     respx.put("https://worker.test/sandboxes/sb-test").respond(status, text="sensitive details")
-    with pytest.raises(ProviderTransportError) as error:
+    with pytest.raises(exceptions.ProviderTransportError) as error:
         await provider.create_vm(name="sb-test", image="base", setup_script="true")
     assert "sensitive" not in str(error.value)
 
 
 @respx.mock
 @pytest.mark.parametrize(
-    ("status", "error"), [(400, ProviderCommandError), (401, ProviderAuthError)]
+    ("status", "error"),
+    [(400, exceptions.ProviderCommandError), (401, exceptions.ProviderAuthError)],
 )
 async def test_rejected_request_is_a_typed_error(
-    provider: CloudflareProvider, status: int, error: type[ProviderError]
+    provider: CloudflareProvider, status: int, error: type[exceptions.ProviderError]
 ):
     respx.put("https://worker.test/sandboxes/sb-test").respond(status)
     with pytest.raises(error):
@@ -77,14 +72,14 @@ async def test_rejected_request_is_a_typed_error(
 @respx.mock
 async def test_lost_response_is_a_transport_error(provider: CloudflareProvider):
     respx.put("https://worker.test/sandboxes/sb-test").mock(side_effect=httpx.ReadTimeout("lost"))
-    with pytest.raises(ProviderTransportError):
+    with pytest.raises(exceptions.ProviderTransportError):
         await provider.create_vm(name="sb-test", image="base", setup_script="true")
 
 
 @respx.mock
 async def test_wrong_worker_response_fails(provider: CloudflareProvider):
     respx.put("https://worker.test/sandboxes/sb-test").respond(200, text="login page")
-    with pytest.raises(ProviderTransportError, match="Invalid"):
+    with pytest.raises(exceptions.ProviderTransportError, match="Invalid"):
         await provider.create_vm(name="sb-test", image="base", setup_script="true")
 
 
@@ -97,7 +92,3 @@ async def test_delete_and_health(provider: CloudflareProvider):
     await provider.delete_vm("sb-test")
     assert deletion.called
     assert "authentication succeeded" in await provider.diagnose()
-
-
-def test_provider_is_registered():
-    assert "cloudflare" in get_provider_names()

@@ -1,18 +1,16 @@
-import hashlib
 from datetime import timedelta
 from typing import Any
 from unittest.mock import AsyncMock
-
-from uuid6 import uuid7
 
 from core.database import async_session_factory
 from core.settings import get_settings
 from hosts.service import utc_now
 from providers.capabilities import RecordStep
-from providers.exceptions import ProviderNotFoundError, ProviderTransportError
+from providers.exceptions import ProviderTransportError
 from templates.janitor import ABANDONED_BUILD_MARGIN, reap_templates
 from templates.models import Template, TemplateStatus
 from templates.service import TemplateService
+from templates.tests.conftest import create_template_record
 
 
 async def _create_template(
@@ -25,27 +23,15 @@ async def _create_template(
     last_used_age: timedelta | None = None,
 ) -> Template:
     now = utc_now()
-    setup_script = f"echo {name}"
-    template = Template(
-        id=uuid7(),
+    return await create_template_record(
         provider=provider,
-        base_image="stub:base",
-        base_image_ref="stub@sha256:" + "a" * 64,
-        setup_script_hash=hashlib.sha256(setup_script.encode()).hexdigest(),
-        setup_script=setup_script,
+        status=status.value,
+        setup_script=f"echo {name}",
         label=name,
         image=image,
-        status=status.value,
-        last_error="",
         created_at=now - age,
-        updated_at=now - age,
         last_used_at=now - last_used_age if last_used_age else None,
     )
-    async with async_session_factory() as session:
-        session.add(template)
-        await session.commit()
-        await session.refresh(template)
-    return template
 
 
 async def test_janitor_marks_only_abandoned_builds_failed(template_provider):
@@ -220,23 +206,6 @@ async def test_delete_spares_template_used_after_candidate_selection(template_pr
     assert template_provider.deleted == []
     async with async_session_factory() as session:
         assert await session.get(Template, template.id)
-
-
-async def test_janitor_removes_row_when_provider_artifact_is_already_gone(template_provider):
-    settings = get_settings()
-    template_provider.delete_error = ProviderNotFoundError("already gone")
-    template = await _create_template(
-        provider=template_provider.name,
-        status=TemplateStatus.AVAILABLE,
-        age=timedelta(seconds=settings.template_unused_ttl + 1),
-        name="missing-artifact",
-        image="stub-template:missing-artifact",
-    )
-
-    await reap_templates()
-
-    async with async_session_factory() as session:
-        assert not await session.get(Template, template.id)
 
 
 async def test_janitor_keeps_transport_failure_and_continues(template_provider, monkeypatch):

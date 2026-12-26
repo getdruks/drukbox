@@ -10,7 +10,6 @@ def _settings() -> ExeSettings:
     return ExeSettings(api_token="test-token", default_image="img:latest")
 
 
-@pytest.mark.asyncio
 async def test_diagnose_returns_email_from_whoami() -> None:
     """The probe surfaces the authenticated identity directly from whoami."""
     api = MagicMock()
@@ -20,7 +19,6 @@ async def test_diagnose_returns_email_from_whoami() -> None:
     assert await provider.diagnose() == "ops@example.com"
 
 
-@pytest.mark.asyncio
 async def test_diagnose_raises_on_whoami_failure() -> None:
     """A whoami error surfaces so the orchestrator can classify it."""
     api = MagicMock()

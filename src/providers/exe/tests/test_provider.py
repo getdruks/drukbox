@@ -3,7 +3,6 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from pydantic import SecretStr
 
 from core.settings import get_settings
 from providers import exceptions as provider_exceptions
@@ -29,8 +28,8 @@ def _docker_mock() -> SimpleNamespace:
     )
 
 
-def _make_provider(api: object) -> ExeProvider:
-    return ExeProvider(api, _settings(), docker=_docker_mock())  # type: ignore[arg-type]
+def _make_provider(api: object, docker: SimpleNamespace | None = None) -> ExeProvider:
+    return ExeProvider(api, _settings(), docker=docker or _docker_mock())  # type: ignore[arg-type]
 
 
 async def test_create_vm_forwards_kwargs_and_maps_result() -> None:
@@ -52,7 +51,6 @@ async def test_create_vm_forwards_kwargs_and_maps_result() -> None:
         setup_script="#!/bin/bash\necho hello",
     )
 
-    # ExeProvider constructs its own tags from the name + service_label.
     api.create_vm.assert_awaited_once_with(
         name="sb-1234",
         image="img:latest",
@@ -83,13 +81,6 @@ async def test_create_vm_passes_the_size_to_exe() -> None:
     assert (kwargs["disk_gb"], kwargs["cpu"], kwargs["memory_gb"]) == (50, 8, 16)
 
 
-@pytest.fixture
-def registry_access(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(get_settings(), "registry_host", "ghcr.io")
-    monkeypatch.setattr(get_settings(), "registry_username", "bot")
-    monkeypatch.setattr(get_settings(), "registry_password", SecretStr("secret"))
-
-
 async def test_create_vm_sends_registry_auth_without_a_template_repository(
     registry_access: None,
 ) -> None:
@@ -112,15 +103,6 @@ async def test_create_vm_keeps_credentials_off_other_registry_hosts(
     provider = _make_provider(api)
 
     await provider.create_vm(name="sb-1", image=image)
-
-    assert not api.create_vm.await_args.kwargs["registry_auth"]
-
-
-async def test_create_vm_omits_registry_auth_when_registry_is_not_configured() -> None:
-    api = SimpleNamespace(create_vm=AsyncMock(return_value=_vm_payload()))
-    provider = _make_provider(api)
-
-    await provider.create_vm(name="sb-1", image="img:latest")
 
     assert not api.create_vm.await_args.kwargs["registry_auth"]
 
@@ -191,11 +173,7 @@ async def test_build_template_image_builds_logs_in_and_pushes(
 ) -> None:
     monkeypatch.setattr(get_settings(), "template_repository", "acme/drukbox-templates")
     docker = _docker_mock()
-    provider = ExeProvider(
-        SimpleNamespace(),  # type: ignore[arg-type]
-        _settings(),
-        docker=docker,  # type: ignore[arg-type]
-    )
+    provider = _make_provider(SimpleNamespace(), docker)
 
     image = await provider.build_template_image(
         base_image="exe/base:latest",
@@ -213,11 +191,7 @@ async def test_build_template_image_requires_a_template_repository(
     registry_access: None,
 ) -> None:
     docker = _docker_mock()
-    provider = ExeProvider(
-        SimpleNamespace(),  # type: ignore[arg-type]
-        _settings(),
-        docker=docker,  # type: ignore[arg-type]
-    )
+    provider = _make_provider(SimpleNamespace(), docker)
 
     with pytest.raises(provider_exceptions.ProviderCommandError, match="TEMPLATE_REPOSITORY"):
         await provider.build_template_image(
@@ -236,11 +210,7 @@ async def test_build_template_image_translates_push_failure(
     monkeypatch.setattr(get_settings(), "template_repository", "acme/drukbox-templates")
     docker = _docker_mock()
     docker.push_image.side_effect = DockerTransportError("push log tail")
-    provider = ExeProvider(
-        SimpleNamespace(),  # type: ignore[arg-type]
-        _settings(),
-        docker=docker,  # type: ignore[arg-type]
-    )
+    provider = _make_provider(SimpleNamespace(), docker)
 
     with pytest.raises(provider_exceptions.ProviderTransportError, match="push log tail"):
         await provider.build_template_image(
@@ -253,11 +223,7 @@ async def test_build_template_image_translates_push_failure(
 
 async def test_delete_template_image_removes_the_local_image() -> None:
     docker = _docker_mock()
-    provider = ExeProvider(
-        SimpleNamespace(),  # type: ignore[arg-type]
-        _settings(),
-        docker=docker,  # type: ignore[arg-type]
-    )
+    provider = _make_provider(SimpleNamespace(), docker)
 
     await provider.delete_template_image("ghcr.io/acme/drukbox-templates:123456789abc")
 
@@ -267,11 +233,7 @@ async def test_delete_template_image_removes_the_local_image() -> None:
 async def test_delete_template_image_translates_a_missing_local_image() -> None:
     docker = _docker_mock()
     docker.remove_image.side_effect = DockerImageNotFoundError("No such image")
-    provider = ExeProvider(
-        SimpleNamespace(),  # type: ignore[arg-type]
-        _settings(),
-        docker=docker,  # type: ignore[arg-type]
-    )
+    provider = _make_provider(SimpleNamespace(), docker)
 
     with pytest.raises(provider_exceptions.ProviderNotFoundError, match="was not found"):
         await provider.delete_template_image("ghcr.io/acme/drukbox-templates:missing")

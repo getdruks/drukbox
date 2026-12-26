@@ -1,19 +1,15 @@
-async function pollUntil(fn, options = {}) {
-  const timeoutMs = options.timeoutMs ?? 120_000;
-  const intervalMs = options.intervalMs ?? 2_000;
-  const message = options.message ?? "condition was not met";
+async function pollUntil(fn, { timeoutMs, intervalMs = 2_000, message }) {
   const deadline = Date.now() + timeoutMs;
-  let lastValue;
 
   while (Date.now() < deadline) {
-    lastValue = await fn();
+    const value = await fn();
 
-    if (lastValue) {
-      return lastValue;
+    if (value) {
+      return value;
     }
     await new Promise((resolve) => setTimeout(resolve, intervalMs));
   }
-  throw new Error(`${message}. Last value: ${JSON.stringify(lastValue)}`);
+  throw new Error(message);
 }
 
 module.exports = { pollUntil };

@@ -1,6 +1,6 @@
 import asyncio
 import contextlib
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, patch
 
 import httpx
 import pytest
@@ -62,6 +62,8 @@ async def test_doctor_reports_ok_when_all_probes_pass(client) -> None:
     ]
     # ast-grep-ignore: rule-2
     assert all(check["hint"] is None for check in body["checks"])
+    db = next(check for check in body["checks"] if check["name"] == "db")
+    assert db["detail"] == "select 1 -> 1"
     provider = next(check for check in body["checks"] if check["name"] == "provider")
     assert provider["detail"] == "exe ok"
 
@@ -170,42 +172,17 @@ async def test_doctor_reports_tailscale_construction_failure(client) -> None:
     assert "bad tailscale config" in tailscale["detail"]
 
 
-async def test_doctor_runs_db_probe_against_real_session(client) -> None:
-    """The db row round-trips through the test DB, not a mock."""
-    fake_provider = MagicMock()
-    fake_provider.name = "exe"
-    fake_provider.diagnose_hint = "check_exe_api_token"
-    fake_provider.diagnose_timeout_seconds = 5.0
-    fake_provider.diagnose = AsyncMock(return_value="exe ok")
-
-    with (
-        patch("diagnostics.api.get_vm_provider", return_value=fake_provider),
-        patch.object(Tailscale, "diagnose", new=AsyncMock(return_value="tailnet ok")),
-    ):
-        response = await client.get(
-            "/doctor",
-            headers={"Authorization": "Bearer service-token"},
-        )
-
-    body = response.json()
-    db = next(check for check in body["checks"] if check["name"] == "db")
-    assert db["status"] == "ok"
-    assert db["detail"] == "select 1 -> 1"
-
-
 async def test_doctor_provider_probe_uses_the_provider_probe_timeout(client) -> None:
-    """A probe slower than the default budget passes when the provider declares a larger one."""
+    """The provider probe is time-boxed by the budget the provider declares."""
 
     async def slow_diagnose(self) -> str:
         await asyncio.sleep(0.05)
         return "slow but healthy"
 
     with (
-        patch.object(ExeProvider, "diagnose_timeout_seconds", 30.0),
+        patch.object(ExeProvider, "diagnose_timeout_seconds", 0.01),
         patch.object(ExeProvider, "diagnose", new=slow_diagnose),
         patch.object(Tailscale, "diagnose", new=AsyncMock(return_value="tailnet ok")),
-        patch("diagnostics.api.DEFAULT_CHECK_TIMEOUT_SECONDS", 0.01),
-        patch("diagnostics.checks.DEFAULT_CHECK_TIMEOUT_SECONDS", 0.01),
     ):
         response = await client.get(
             "/doctor",
@@ -213,8 +190,8 @@ async def test_doctor_provider_probe_uses_the_provider_probe_timeout(client) -> 
         )
 
     provider = next(check for check in response.json()["checks"] if check["name"] == "provider")
-    assert provider["status"] == "ok"
-    assert provider["detail"] == "slow but healthy"
+    assert provider["status"] == "fail"
+    assert provider["detail"] == "timed out after 0.01s"
 
 
 @pytest.fixture(autouse=True)

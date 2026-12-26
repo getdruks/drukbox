@@ -1,5 +1,3 @@
-import io
-import tarfile
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -114,10 +112,7 @@ async def test_build_image_sends_the_context_tar_and_yields_its_output() -> None
         {"aux": {"ID": "sha256:abc"}},
         {"stream": "Reading package lists...\nInstalling nodejs\n"},
     ]
-    buffer = io.BytesIO()
-    with tarfile.open(fileobj=buffer, mode="w:gz"):
-        pass
-    context_tar = buffer.getvalue()
+    context_tar = b"context"
 
     output = [
         line async for line in _api(fake).build_image("drukbox-template:123456789abc", context_tar)

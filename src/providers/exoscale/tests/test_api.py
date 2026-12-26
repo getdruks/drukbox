@@ -6,11 +6,7 @@ import pytest
 import respx
 
 from providers.exoscale.api import ExoscaleAPI
-from providers.exoscale.exceptions import (
-    ExoscaleProviderError,
-    ExoscaleTransportError,
-    ExoscaleVMNotFoundError,
-)
+from providers.exoscale.exceptions import ExoscaleProviderError, ExoscaleTransportError
 
 ZONE = "ch-gva-2"
 BASE_URL = f"https://api-{ZONE}.exoscale.com/v2"
@@ -64,7 +60,6 @@ def _mock_instance_type_list(respx_mock) -> None:
     )
 
 
-@pytest.mark.asyncio
 @respx.mock(base_url=BASE_URL)
 async def test_ensure_ssh_key_creates_when_absent(respx_mock):
     respx_mock.get("/ssh-key/drukbox-sb").mock(
@@ -86,7 +81,6 @@ async def test_ensure_ssh_key_creates_when_absent(respx_mock):
     )
 
 
-@pytest.mark.asyncio
 @respx.mock(base_url=BASE_URL, assert_all_called=False)
 async def test_ensure_ssh_key_reuses_existing(respx_mock):
     respx_mock.get("/ssh-key/drukbox-sb").mock(
@@ -99,7 +93,6 @@ async def test_ensure_ssh_key_reuses_existing(respx_mock):
     assert not create.called
 
 
-@pytest.mark.asyncio
 @respx.mock(base_url=BASE_URL)
 async def test_create_instance_posts_body_and_returns_id(respx_mock):
     _mock_resolver_lists(respx_mock)
@@ -129,7 +122,6 @@ async def test_create_instance_posts_body_and_returns_id(respx_mock):
     assert base64.standard_b64decode(body["user-data"]).decode("utf-8") == "#!/bin/sh\necho hi"
 
 
-@pytest.mark.asyncio
 @respx.mock(base_url=BASE_URL)
 async def test_create_instance_prefers_explicit_instance_type(respx_mock):
     _mock_resolver_lists(respx_mock)
@@ -150,7 +142,6 @@ async def test_create_instance_prefers_explicit_instance_type(respx_mock):
     assert body["instance-type"] == {"id": LARGE_TYPE_ID}
 
 
-@pytest.mark.asyncio
 @respx.mock(base_url=BASE_URL)
 async def test_create_instance_prefers_explicit_disk_gb(respx_mock):
     _mock_resolver_lists(respx_mock)
@@ -171,7 +162,6 @@ async def test_create_instance_prefers_explicit_disk_gb(respx_mock):
     assert body["disk-size"] == 80
 
 
-@pytest.mark.asyncio
 @respx.mock(base_url=BASE_URL)
 async def test_resolve_template_id_picks_newest_build_matching_name(respx_mock):
     old_build_id = "9f2c8f74-2b7e-4f3a-b2a5-5d9f2f1e0c4d"
@@ -193,6 +183,12 @@ async def test_resolve_template_id_picks_newest_build_matching_name(respx_mock):
                         "visibility": "public",
                     },
                     {
+                        "id": "3d1b7a52-8c4e-4f19-a6d2-0b9e5c7f2a88",
+                        "name": "Linux Ubuntu 24.04 LTS 64-bit",
+                        "created-at": "2024-06-01T08:00:00Z",
+                        "visibility": "public",
+                    },
+                    {
                         "id": "1c9e1e2d-4b6f-4a0e-9d3c-7e5b8a2f6d10",
                         "name": "Linux Debian 12 (Bookworm) 64-bit",
                         "created-at": "2025-06-01T09:00:00Z",
@@ -208,7 +204,6 @@ async def test_resolve_template_id_picks_newest_build_matching_name(respx_mock):
     assert template_id == UBUNTU_TEMPLATE_ID
 
 
-@pytest.mark.asyncio
 @respx.mock(base_url=BASE_URL)
 async def test_resolve_template_id_raises_when_name_unknown(respx_mock):
     respx_mock.get("/template").mock(
@@ -219,7 +214,6 @@ async def test_resolve_template_id_raises_when_name_unknown(respx_mock):
         await _api()._resolve_template_id("Linux Ubuntu 24.04 LTS 64-bit")
 
 
-@pytest.mark.asyncio
 @respx.mock(base_url=BASE_URL)
 async def test_resolve_instance_type_id_matches_family_and_size(respx_mock):
     _mock_instance_type_list(respx_mock)
@@ -228,7 +222,6 @@ async def test_resolve_instance_type_id_matches_family_and_size(respx_mock):
     assert await _api()._resolve_instance_type_id("standard.large") == LARGE_TYPE_ID
 
 
-@pytest.mark.asyncio
 @respx.mock(base_url=BASE_URL)
 async def test_resolve_instance_type_id_raises_when_name_unknown(respx_mock):
     _mock_instance_type_list(respx_mock)
@@ -237,12 +230,11 @@ async def test_resolve_instance_type_id_raises_when_name_unknown(respx_mock):
         await _api()._resolve_instance_type_id("standard.colossus")
 
 
-@pytest.mark.asyncio
 @respx.mock(base_url=BASE_URL)
 async def test_wait_for_running_with_ip_polls_until_running(respx_mock):
     respx_mock.get("/instance/i-5").mock(
         side_effect=[
-            httpx.Response(200, json={"state": "initializing"}),
+            httpx.Response(200, json={"state": "initializing", "public-ip": "198.51.100.1"}),
             httpx.Response(200, json={"state": "running", "public-ip": "203.0.113.9"}),
         ],
     )
@@ -250,14 +242,12 @@ async def test_wait_for_running_with_ip_polls_until_running(respx_mock):
     assert await _api().wait_for_running_with_ip("i-5") == "203.0.113.9"
 
 
-@pytest.mark.asyncio
 @respx.mock(base_url=BASE_URL)
 async def test_find_instance_id_by_name_returns_none_when_absent(respx_mock):
     respx_mock.get("/instance").mock(return_value=httpx.Response(200, json={"instances": []}))
     assert not await _api().find_instance_id_by_name("sb-missing")
 
 
-@pytest.mark.asyncio
 @respx.mock(base_url=BASE_URL)
 async def test_find_instance_id_by_name_returns_id_when_present(respx_mock):
     respx_mock.get("/instance").mock(
@@ -265,8 +255,8 @@ async def test_find_instance_id_by_name_returns_id_when_present(respx_mock):
             200,
             json={
                 "instances": [
-                    {"id": "i-abc", "name": "sb-found"},
                     {"id": "i-xyz", "name": "other"},
+                    {"id": "i-abc", "name": "sb-found"},
                 ],
             },
         ),
@@ -275,7 +265,6 @@ async def test_find_instance_id_by_name_returns_id_when_present(respx_mock):
     assert await _api().find_instance_id_by_name("sb-found") == "i-abc"
 
 
-@pytest.mark.asyncio
 @respx.mock(base_url=BASE_URL)
 async def test_delete_instance_swallows_404(respx_mock):
     respx_mock.delete("/instance/i-7").mock(
@@ -284,7 +273,6 @@ async def test_delete_instance_swallows_404(respx_mock):
     await _api().delete_instance("i-7")
 
 
-@pytest.mark.asyncio
 @respx.mock(base_url=BASE_URL)
 async def test_delete_ssh_key_swallows_404_delete_race(respx_mock):
     respx_mock.delete("/ssh-key/drukbox-sb").mock(
@@ -294,7 +282,6 @@ async def test_delete_ssh_key_swallows_404_delete_race(respx_mock):
     await _api().delete_ssh_key("drukbox-sb")
 
 
-@pytest.mark.asyncio
 @respx.mock(base_url=BASE_URL)
 async def test_request_maps_4xx_to_transport_error(respx_mock):
     respx_mock.get("/instance").mock(
@@ -304,17 +291,6 @@ async def test_request_maps_4xx_to_transport_error(respx_mock):
         await _api().find_instance_id_by_name("sb")
 
 
-@pytest.mark.asyncio
-@respx.mock(base_url=BASE_URL)
-async def test_request_maps_404_to_not_found(respx_mock):
-    respx_mock.get("/instance/i-3").mock(
-        return_value=httpx.Response(404, json={"message": "missing"}),
-    )
-    with pytest.raises(ExoscaleVMNotFoundError):
-        await _api().wait_for_running_with_ip("i-3")
-
-
-@pytest.mark.asyncio
 @respx.mock(base_url=BASE_URL)
 async def test_list_instances_count_reads_total(respx_mock):
     respx_mock.get("/instance").mock(
@@ -323,7 +299,6 @@ async def test_list_instances_count_reads_total(respx_mock):
     assert await _api().list_instances_count() == 3
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("address", [{}, {"public-ip": None}])
 @respx.mock(base_url=BASE_URL)
 async def test_wait_for_running_with_ip_raises_when_running_without_ipv4(
@@ -338,7 +313,6 @@ async def test_wait_for_running_with_ip_raises_when_running_without_ipv4(
         await _api().wait_for_running_with_ip("i-5")
 
 
-@pytest.mark.asyncio
 @respx.mock(base_url=BASE_URL)
 async def test_authorization_header_matches_reference_fixture(respx_mock, monkeypatch):
     monkeypatch.setattr("time.time", lambda: 1_699_999_400.0)

@@ -1,8 +1,7 @@
 const { test, expect } = require("@playwright/test");
 
 const { expectJson, expectObject, expectStatus } = require("./helpers/assertions");
-const { newPublicContext, newServiceContext } = require("./helpers/client");
-const { hostEnv } = require("./helpers/data");
+const { newContext } = require("./helpers/client");
 const { settings } = require("./helpers/env");
 const { pollUntil } = require("./helpers/poll");
 
@@ -72,9 +71,9 @@ test.describe("Drukbox API", () => {
 
   test.beforeAll(async () => {
     config = settings();
-    api = await newServiceContext();
-    badTokenApi = await newServiceContext("wrong-service-token");
-    publicApi = await newPublicContext();
+    api = await newContext(config.serviceToken);
+    badTokenApi = await newContext("wrong-service-token");
+    publicApi = await newContext();
   });
 
   test.afterAll(async () => {
@@ -122,7 +121,7 @@ test.describe("Drukbox API", () => {
     const name = `api-test-${Date.now().toString(36)}`;
     const created = await expectJson(await api.post("/service-accounts", { data: { name } }), 201);
     expect(created.name).toBe(name);
-    const replacedApi = await newServiceContext(created.token);
+    const replacedApi = await newContext(created.token);
     let serviceAccountApi;
 
     try {
@@ -132,7 +131,7 @@ test.describe("Drukbox API", () => {
       expect(rotated.name).toBe(name);
       expect(rotated.token).not.toBe(created.token);
       await expectStatus(await replacedApi.get("/hosts"), 403);
-      serviceAccountApi = await newServiceContext(rotated.token);
+      serviceAccountApi = await newContext(rotated.token);
       await expectStatus(await serviceAccountApi.get("/hosts"), 200);
       await expectStatus(await serviceAccountApi.get("/templates"), 200);
       await expectStatus(await serviceAccountApi.get("/doctor"), 200);
@@ -153,18 +152,6 @@ test.describe("Drukbox API", () => {
     const report = await expectJson(await api.get("/doctor"), 200);
     expect(report.ok).toBe(true);
     expect(report.checks.find((check) => check.name === "exchange").status).toBe("ok");
-  });
-
-  test("GET /hosts requires auth and returns hosts with service auth", async () => {
-    await expectStatus(await publicApi.get("/hosts"), 401);
-
-    const hosts = await expectJson(await api.get("/hosts"), 200);
-    expect(Array.isArray(hosts)).toBe(true);
-
-    for (const host of hosts) {
-      expectHost(host);
-      expect(host).not.toHaveProperty("env");
-    }
   });
 
   test("POST /hosts rejects missing and bad service auth", async () => {
@@ -189,7 +176,10 @@ test.describe("Drukbox API", () => {
 
   test("POST /hosts creates a host inline and returns it active", async () => {
     test.setTimeout(config.hostActiveTimeoutMs);
-    const data = { env: hostEnv(), labels: { suite: "api-tests" } };
+    const data = {
+      env: { TAILSCALE_ADVERTISE_TAGS: process.env.TAILSCALE_ADVERTISE_TAGS || "tag:sandbox" },
+      labels: { suite: "api-tests" },
+    };
     if (config.hostImage) {
       data.image = config.hostImage;
     }
@@ -214,11 +204,25 @@ test.describe("Drukbox API", () => {
     expect(createdHost).not.toHaveProperty("secrets");
   });
 
+  test("GET /hosts requires auth and returns hosts with service auth", async () => {
+    await expectStatus(await publicApi.get("/hosts"), 401);
+
+    const hosts = await expectJson(await api.get("/hosts"), 200);
+    expect(Array.isArray(hosts)).toBe(true);
+    expect(hosts.map((host) => host.id)).toContain(createdHost.id);
+
+    for (const host of hosts) {
+      expectHost(host);
+      expect(host).not.toHaveProperty("env");
+    }
+  });
+
   test("GET /hosts/{host_id} returns host details and 404 for missing hosts", async () => {
     const host = await expectJson(await api.get(`/hosts/${createdHost.id}`), 200);
     expectHost(host);
     expect(host.id).toBe(createdHost.id);
     expectConfiguredHostImage(host, config);
+    expect(host.status).toBe("active");
     expect(host).not.toHaveProperty("env");
 
     const missingId = "00000000-0000-0000-0000-000000000000";
@@ -226,33 +230,12 @@ test.describe("Drukbox API", () => {
     expect(missing.detail).toBe("host not found");
   });
 
-  test("refresh requires auth and returns exchange errors", async () => {
+  test("refresh requires auth and rejects static and unknown secrets", async () => {
     const path = `/hosts/${createdHost.id}/secrets/anthropic/refresh`;
     await expectStatus(await publicApi.post(path), 401);
     await expectStatus(await badTokenApi.post(path), 403);
     await expectStatus(await api.post(path), 409);
     await expectStatus(await api.post(`/hosts/${createdHost.id}/secrets/missing/refresh`), 404);
-  });
-
-  test("created host is observably active", async () => {
-    test.setTimeout(config.hostActiveTimeoutMs);
-
-    createdHost = await pollUntil(
-      async () => {
-        const host = await expectJson(await api.get(`/hosts/${createdHost.id}`), 200);
-        expectHost(host);
-
-        if (host.status === "error") {
-          throw new Error(`host entered error state: ${host.last_error || "no last_error"}`);
-        }
-        return host.status === "active" && host.activated_at ? host : null;
-      },
-      {
-        timeoutMs: config.hostActiveTimeoutMs,
-        intervalMs: config.hostPollIntervalMs,
-        message: "created host did not become active",
-      },
-    );
   });
 
   test("http proxy lifecycle works against a real host", async () => {
@@ -319,10 +302,17 @@ test.describe("Drukbox API", () => {
     await expectStatus(await publicApi.post(`/hosts/${createdHost.id}/renew`), 401);
     await expectStatus(await badTokenApi.post(`/hosts/${createdHost.id}/renew`), 403);
 
+    const until = new Date(Date.now() + 10 * 60 * 1000).toISOString();
+    const shortened = await expectJson(
+      await api.post(`/hosts/${createdHost.id}/renew`, { data: { expires_at: until } }),
+      200,
+    );
+    expect(Date.parse(shortened.expires_at)).toBe(Date.parse(until));
+
     const renewed = await expectJson(await api.post(`/hosts/${createdHost.id}/renew`), 200);
     expectHost(renewed);
     expect(renewed.id).toBe(createdHost.id);
-    expect(Date.parse(renewed.expires_at)).toBeGreaterThan(Date.now());
+    expect(Date.parse(renewed.expires_at)).toBeGreaterThan(Date.parse(until));
 
     const missingId = "00000000-0000-0000-0000-000000000000";
     const missing = await expectJson(await api.post(`/hosts/${missingId}/renew`), 404);
@@ -345,7 +335,7 @@ test.describe("Drukbox API", () => {
     const deleted = await expectJson(await api.get("/hosts/deleted", { params }), 200);
     const record = deleted.find((host) => host.id === createdHost.id);
     expect(record.labels).toEqual({ suite: "api-tests" });
-    expect(record.deleted_at).not.toBeNull();
+    expect(record.deleted_at).toBeTruthy();
     expect(record).not.toHaveProperty("env");
   });
 
@@ -371,7 +361,11 @@ test.describe("Drukbox API", () => {
         );
         return template.status === "building" ? null : template;
       },
-      { timeoutMs: config.hostActiveTimeoutMs, message: "template build did not finish" },
+      {
+        timeoutMs: config.hostActiveTimeoutMs,
+        intervalMs: config.hostPollIntervalMs,
+        message: "template build did not finish",
+      },
     );
     expect(built.status, built.last_error).toBe("available");
     expect(built.image).not.toBe("");

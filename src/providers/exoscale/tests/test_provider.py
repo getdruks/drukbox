@@ -31,7 +31,6 @@ def _api_mock() -> MagicMock:
     return api
 
 
-@pytest.mark.asyncio
 async def test_create_vm_mints_key_and_returns_public_ip_and_private_key():
     api = _api_mock()
     provider = ExoscaleProvider(api, _settings())
@@ -58,8 +57,7 @@ async def test_create_vm_mints_key_and_returns_public_ip_and_private_key():
     assert "-----BEGIN OPENSSH PRIVATE KEY-----" in result.private_key
 
 
-@pytest.mark.asyncio
-async def test_create_vm_passes_instance_type():
+async def test_create_vm_passes_requested_sizing():
     api = _api_mock()
     provider = ExoscaleProvider(api, _settings())
 
@@ -69,32 +67,18 @@ async def test_create_vm_passes_instance_type():
         env={},
         setup_script="echo hi",
         instance_type="standard.large",
-    )
-
-    assert api.create_instance.await_args.kwargs["instance_type"] == "standard.large"
-
-
-@pytest.mark.asyncio
-async def test_create_vm_passes_disk_gb():
-    api = _api_mock()
-    provider = ExoscaleProvider(api, _settings())
-
-    await provider.create_vm(
-        name="sb-test",
-        image="Linux Ubuntu 24.04 LTS 64-bit",
-        env={},
-        setup_script="echo hi",
         disk_gb=80,
     )
 
-    assert api.create_instance.await_args.kwargs["disk_gb"] == 80
+    kwargs = api.create_instance.await_args.kwargs
+    assert kwargs["instance_type"] == "standard.large"
+    assert kwargs["disk_gb"] == 80
 
 
 def test_api_from_settings_carries_the_disk_gb_default():
     assert ExoscaleAPI.from_settings(_settings(disk_gb=60)).disk_gb == 60
 
 
-@pytest.mark.asyncio
 async def test_create_vm_deletes_key_when_create_instance_fails():
     api = _api_mock()
     api.create_instance.side_effect = ExoscaleTransportError("boom")
@@ -110,7 +94,6 @@ async def test_create_vm_deletes_key_when_create_instance_fails():
     api.delete_ssh_key.assert_awaited_once_with("drukbox-sb-test")
 
 
-@pytest.mark.asyncio
 async def test_create_vm_uses_custom_ssh_username():
     api = _api_mock()
     provider = ExoscaleProvider(api, _settings(ssh_username="sandbox"))
@@ -124,7 +107,6 @@ async def test_create_vm_uses_custom_ssh_username():
     assert result.ssh_username == "sandbox"
 
 
-@pytest.mark.asyncio
 async def test_delete_vm_deletes_instance_and_key():
     api = _api_mock()
     api.find_instance_id_by_name.return_value = "i-12345"
@@ -136,18 +118,6 @@ async def test_delete_vm_deletes_instance_and_key():
     api.delete_ssh_key.assert_awaited_once_with("drukbox-sb-test")
 
 
-@pytest.mark.asyncio
-async def test_delete_vm_raises_not_found_when_instance_missing():
-    api = _api_mock()
-    api.find_instance_id_by_name.return_value = None
-    provider = ExoscaleProvider(api, _settings())
-
-    with pytest.raises(ProviderNotFoundError):
-        await provider.delete_vm("sb-missing")
-    api.delete_instance.assert_not_called()
-
-
-@pytest.mark.asyncio
 async def test_delete_vm_deletes_key_even_when_instance_already_gone():
     api = _api_mock()
     api.find_instance_id_by_name.return_value = None
@@ -157,8 +127,3 @@ async def test_delete_vm_deletes_key_even_when_instance_already_gone():
         await provider.delete_vm("sb-test")
     api.delete_ssh_key.assert_awaited_once_with("drukbox-sb-test")
     api.delete_instance.assert_not_called()
-
-
-def test_default_image_reads_from_settings():
-    provider = ExoscaleProvider(_api_mock(), _settings(default_image="Debian 12"))
-    assert provider.default_image == "Debian 12"

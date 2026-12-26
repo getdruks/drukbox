@@ -1,5 +1,5 @@
 import uuid
-from datetime import datetime, timedelta
+from datetime import timedelta
 from unittest.mock import AsyncMock
 
 from sqlalchemy import func, select
@@ -11,46 +11,12 @@ from hosts.models import Host, HostStatus
 from hosts.service import utc_now
 from providers.exe.settings import ExeSettings
 from templates.models import Template, TemplateStatus
+from templates.tests.conftest import create_template_record
 
 AUTH_HEADERS = {"Authorization": "Bearer service-token"}
-SETUP_SCRIPT_HASH = "a" * 64
-SETUP_SCRIPT = "apt-get update && apt-get install -y nodejs"
-
-
-async def create_template_record(
-    *,
-    provider: str = "exe",
-    base_image: str = "base:image",
-    setup_script_hash: str = SETUP_SCRIPT_HASH,
-    image: str = "",
-    status: str = TemplateStatus.AVAILABLE.value,
-    last_error: str = "",
-    created_at: datetime | None = None,
-) -> Template:
-    now = created_at or utc_now()
-    template = Template(
-        id=uuid7(),
-        provider=provider,
-        base_image=base_image,
-        base_image_ref="stub@sha256:" + "a" * 64,
-        setup_script_hash=setup_script_hash,
-        setup_script=SETUP_SCRIPT,
-        label="",
-        image=image,
-        status=status,
-        last_error=last_error,
-        created_at=now,
-        updated_at=now,
-    )
-    async with async_session_factory() as session:
-        session.add(template)
-        await session.commit()
-        await session.refresh(template)
-    return template
 
 
 async def test_create_host_resolves_template_id(client, monkeypatch):
-    """An available template ID becomes the stored image and records its use."""
     template = await create_template_record(image="derived:image-by-id")
     monkeypatch.setattr("hosts.service.HostService.provision", AsyncMock())
 
@@ -92,7 +58,6 @@ async def test_create_host_sizes_a_host_forked_from_a_template(client, monkeypat
 
 
 async def test_create_host_rejects_building_template(client):
-    """A building template returns a conflict naming its current status."""
     template = await create_template_record(status=TemplateStatus.BUILDING.value)
 
     response = await client.post(
@@ -111,7 +76,6 @@ async def test_create_host_rejects_building_template(client):
 
 
 async def test_create_host_rejects_failed_template_with_last_error(client):
-    """A failed template conflict includes both its status and build diagnostic."""
     template = await create_template_record(
         status=TemplateStatus.FAILED.value,
         last_error="ProviderTransportError: builder unavailable",
@@ -146,7 +110,6 @@ async def test_create_host_rejects_unknown_template_id(client):
 
 
 async def test_create_host_rejects_an_image_with_a_template(client):
-    """A request names one image source: both would silently drop one of them."""
     template = await create_template_record(image="derived:image")
 
     response = await client.post(
@@ -205,7 +168,6 @@ async def test_create_host_template_request_bypasses_pool(client, monkeypatch):
 
 
 async def test_create_host_cannot_resolve_another_providers_template(client):
-    """A template belonging to another provider is invisible to host creation."""
     template = await create_template_record(
         provider="other-provider",
         image="derived:other-provider",

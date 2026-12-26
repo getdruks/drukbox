@@ -35,4 +35,4 @@ function settings() {
   };
 }
 
-module.exports = { settings };
+module.exports = { positiveNumberEnv, settings };

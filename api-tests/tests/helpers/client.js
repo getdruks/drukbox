@@ -12,29 +12,15 @@ function jsonHeaders(token) {
   return headers;
 }
 
-async function newServiceContext(token) {
+async function newContext(token) {
   const config = settings();
 
   return request.newContext({
     baseURL: config.baseURL,
-    extraHTTPHeaders: jsonHeaders(token ?? config.serviceToken),
+    extraHTTPHeaders: jsonHeaders(token),
     ignoreHTTPSErrors: true,
     timeout: config.requestTimeoutMs,
   });
 }
 
-async function newPublicContext() {
-  const config = settings();
-
-  return request.newContext({
-    baseURL: config.baseURL,
-    extraHTTPHeaders: jsonHeaders(),
-    ignoreHTTPSErrors: true,
-    timeout: config.requestTimeoutMs,
-  });
-}
-
-module.exports = {
-  newPublicContext,
-  newServiceContext,
-};
+module.exports = { newContext };

@@ -14,7 +14,6 @@ def _make_tailscale(api: object) -> Tailscale:
     return Tailscale(api)  # type: ignore[arg-type]
 
 
-@pytest.mark.asyncio
 async def test_diagnose_returns_tailnet_and_device_count() -> None:
     """list_devices covers OAuth + tailnet + signed call in one hop."""
     api = SimpleNamespace(
@@ -29,7 +28,6 @@ async def test_diagnose_returns_tailnet_and_device_count() -> None:
     assert detail == "tailnet=example.ts.net devices=1"
 
 
-@pytest.mark.asyncio
 async def test_diagnose_raises_on_list_devices_failure() -> None:
     """Transport errors surface so the orchestrator can classify them."""
     api = SimpleNamespace(

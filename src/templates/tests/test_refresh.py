@@ -2,7 +2,6 @@ from datetime import timedelta
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from pydantic import SecretStr
 
 from core.database import async_session_factory
 from core.settings import get_settings
@@ -90,11 +89,8 @@ async def test_refresh_failure_returns_502_without_a_template(client, template_p
 
 @pytest.mark.parametrize("provider_name", ["docker", "exe", "docker-sbx"])
 async def test_each_template_provider_refreshes_its_image_stores(
-    provider_name, tmp_path, monkeypatch
+    provider_name, tmp_path, registry_access
 ):
-    monkeypatch.setattr(get_settings(), "registry_host", "ghcr.io")
-    monkeypatch.setattr(get_settings(), "registry_username", "bot")
-    monkeypatch.setattr(get_settings(), "registry_password", SecretStr("secret"))
     image = "ghcr.io/acme/sandbox:latest"
     docker = MagicMock(spec=DockerAPI)
     reference = "sandbox@sha256:" + "a" * 64
@@ -121,7 +117,7 @@ async def test_each_template_provider_refreshes_its_image_stores(
         saved, archive = docker.save_image.await_args.args
         assert saved == image
         sbx.load_template.assert_awaited_once_with(archive)
-        assert not archive.exists()
+        assert not archive.parent.exists()
     else:
         docker.save_image.assert_not_awaited()
     docker.remove_image.assert_not_awaited()
@@ -152,5 +148,8 @@ async def test_sbx_load_failure_prevents_template_reuse(tmp_path):
     sbx.load_template.side_effect = DockerSbxTransportError("load failed")
     provider = DockerSbxProvider(sbx, DockerSbxSettings(workspace_root=tmp_path), docker=docker)
 
-    with pytest.raises(ProviderTransportError, match="load failed"):
-        await provider.refresh_base_image("sandbox:latest")
+    for _ in range(2):
+        with pytest.raises(ProviderTransportError, match="load failed"):
+            await provider.refresh_base_image("sandbox:latest")
+
+    assert sbx.load_template.await_count == 2

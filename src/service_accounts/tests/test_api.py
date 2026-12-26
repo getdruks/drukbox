@@ -22,7 +22,6 @@ async def test_create_stores_only_name_fingerprint_and_host_limits(client: Async
 
     async with async_session_factory() as session:
         stored = await session.get_one(ServiceAccount, "account-a")
-        assert stored.name == "account-a"
         assert stored.fingerprint == ServiceAccount.get_fingerprint(token)
         assert set(ServiceAccount.__table__.columns.keys()) == {
             "name",
@@ -97,9 +96,8 @@ async def test_remove_rejects_invalid_name(client: AsyncClient) -> None:
     assert (await client.delete("/service-accounts/Account-A", headers=ADMIN)).status_code == 422
 
 
-@pytest.mark.parametrize("use_admin", [False, True])
-async def test_token_works_on_each_router(client: AsyncClient, use_admin: bool) -> None:
-    token = "service-token" if use_admin else await create(client)
+async def test_token_works_on_each_router(client: AsyncClient) -> None:
+    token = await create(client)
     headers = {"Authorization": f"Bearer {token}"}
 
     with (

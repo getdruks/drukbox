@@ -1,17 +1,9 @@
 // @ts-check
 const { defineConfig } = require("@playwright/test");
 
-function positiveTimeout(name, defaultValue) {
-  const rawValue = process.env[name] || String(defaultValue);
-  const value = Number(rawValue);
+const { positiveNumberEnv } = require("./tests/helpers/env");
 
-  if (!Number.isFinite(value) || value <= 0) {
-    throw new Error(`${name} must be a positive number`);
-  }
-  return value;
-}
-
-const timeout = positiveTimeout("API_TIMEOUT_MS", 30_000);
+const timeout = positiveNumberEnv("API_TIMEOUT_MS", 30_000);
 
 module.exports = defineConfig({
   testDir: "./tests",
@@ -22,13 +14,4 @@ module.exports = defineConfig({
     timeout: 10_000,
   },
   reporter: [["list"], ["html", { open: "never" }]],
-  use: {
-    ignoreHTTPSErrors: true,
-  },
-  projects: [
-    {
-      name: "api",
-      testMatch: /.*\.spec\.js/,
-    },
-  ],
 });

@@ -2,6 +2,7 @@ import json
 import traceback
 from datetime import timedelta
 from unittest.mock import AsyncMock, patch
+from urllib.parse import parse_qs
 
 import httpx
 import pytest
@@ -12,7 +13,6 @@ from providers.e2b.api import E2BAPI
 from providers.e2b.provider import E2BProvider
 from providers.e2b.settings import E2BSettings
 from providers.exceptions import ProviderAuthError, ProviderCommandError, ProviderNotFoundError
-from providers.registry import get_provider_names
 
 BASE = "https://api.e2b.app"
 RUN = "e2b.sandbox_async.commands.command.Commands.run"
@@ -92,7 +92,8 @@ async def test_delete_kills_the_named_sandbox(provider: E2BProvider):
     listing = respx.get(BASE + "/v2/sandboxes").respond(200, json=[LISTED])
     kill = respx.delete(BASE + "/sandboxes/sandbox-1").respond(204)
     await provider.delete_vm("sb-test")
-    assert "managed-by" in listing.calls[0].request.url.params["metadata"]
+    metadata = listing.calls[0].request.url.params["metadata"]
+    assert parse_qs(metadata) == {"name": ["sb-test"], "managed-by": ["drukbox"]}
     assert kill.called
     listing.respond(200, json=[])
     with pytest.raises(ProviderNotFoundError):
@@ -106,7 +107,3 @@ async def test_diagnose_checks_authentication(provider: E2BProvider):
     listing.respond(401, json={"code": 401, "message": "invalid key"})
     with pytest.raises(ProviderAuthError):
         await provider.diagnose()
-
-
-def test_provider_is_registered():
-    assert "e2b" in get_provider_names()

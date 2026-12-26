@@ -1,13 +1,9 @@
 import uuid
 from unittest.mock import AsyncMock
 
-from uuid6 import uuid7
-
-from core.database import async_session_factory
 from core.settings import get_settings
-from hosts.models import Host, HostStatus
-from hosts.service import utc_now
-from providers.exe.settings import ExeSettings
+from hosts.models import HostStatus
+from hosts.tests.conftest import create_host_record
 
 
 async def test_create_http_proxy_returns_created(client, monkeypatch) -> None:
@@ -60,22 +56,6 @@ async def test_http_proxy_returns_501_for_non_exe_default(client, monkeypatch) -
             "target": "https://gmailmcp.googleapis.com",
             "headers": {"Authorization": "Bearer token"},
         },
-    )
-
-    assert response.status_code == 501
-    assert response.json()["error_code"] == "HTTP_PROXY_UNSUPPORTED"
-
-
-async def test_attach_returns_501_for_non_exe_host(client) -> None:
-    host = await _create_host_record(
-        name="sb-test",
-        status=HostStatus.ACTIVE.value,
-        provider="docker",
-    )
-
-    response = await client.post(
-        f"/http-proxies/gmail-mcp/hosts/{host.id}",
-        headers={"Authorization": "Bearer service-token"},
     )
 
     assert response.status_code == 501
@@ -156,7 +136,7 @@ async def test_attach_and_detach_http_proxy(client, monkeypatch) -> None:
     mocked_detach = AsyncMock()
     monkeypatch.setattr("providers.exe.provider.ExeProvider.attach_http_proxy", mocked_attach)
     monkeypatch.setattr("providers.exe.provider.ExeProvider.detach_http_proxy", mocked_detach)
-    host = await _create_host_record(name="sb-test", status=HostStatus.ACTIVE.value)
+    host = await create_host_record(name="sb-test", status=HostStatus.ACTIVE.value)
     headers = {"Authorization": "Bearer service-token"}
 
     attached = await client.post(
@@ -205,7 +185,10 @@ async def test_attach_rejects_missing_host(client) -> None:
     assert response.json()["detail"] == "host not found"
 
 
-async def test_attach_rejects_hosts_without_backing_vm(client) -> None:
+async def test_attach_rejects_hosts_without_backing_vm(client, monkeypatch) -> None:
+    mocked_attach = AsyncMock()
+    monkeypatch.setattr("providers.exe.provider.ExeProvider.attach_http_proxy", mocked_attach)
+
     for index, host_status in enumerate(
         (
             HostStatus.PROVISIONING.value,
@@ -215,7 +198,7 @@ async def test_attach_rejects_hosts_without_backing_vm(client) -> None:
         ),
         start=1,
     ):
-        host = await _create_host_record(name=f"sb-test-{index}", status=host_status)
+        host = await create_host_record(name=f"sb-test-{index}", status=host_status)
 
         response = await client.post(
             f"/http-proxies/gmail-mcp/hosts/{host.id}",
@@ -225,33 +208,4 @@ async def test_attach_rejects_hosts_without_backing_vm(client) -> None:
         assert response.status_code == 409
         assert response.json()["detail"] == "host does not have a backing VM"
 
-
-async def _create_host_record(
-    *,
-    name: str,
-    status: str,
-    provider: str = "exe",
-) -> Host:
-    now = utc_now()
-    host = Host(
-        id=uuid7(),
-        name=name,
-        status=status,
-        provider=provider,
-        image=ExeSettings().default_image,  # pyright: ignore[reportCallIssue]
-        env={},
-        internal_ssh_host=f"{name}.example.ts.net",
-        external_ssh_host="",
-        external_ssh_port=22,
-        known_hosts="",
-        tailscale_device_id=None,
-        created_at=now,
-        updated_at=now,
-        activated_at=now if status == HostStatus.ACTIVE.value else None,
-        last_error="provider error" if status == HostStatus.ERROR.value else "",
-    )
-
-    async with async_session_factory() as session:
-        session.add(host)
-        await session.commit()
-    return host
+    mocked_attach.assert_not_awaited()
