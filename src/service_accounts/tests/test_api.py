@@ -17,14 +17,18 @@ async def create(client: AsyncClient, name: str = "account-a") -> str:
     return response.json()["token"]
 
 
-async def test_create_stores_only_name_and_fingerprint(client: AsyncClient) -> None:
+async def test_create_stores_only_name_fingerprint_and_host_limits(client: AsyncClient) -> None:
     token = await create(client)
 
     async with async_session_factory() as session:
         stored = await session.get_one(ServiceAccount, "account-a")
         assert stored.name == "account-a"
         assert stored.fingerprint == ServiceAccount.get_fingerprint(token)
-        assert set(ServiceAccount.__table__.columns.keys()) == {"name", "fingerprint"}
+        assert set(ServiceAccount.__table__.columns.keys()) == {
+            "name",
+            "fingerprint",
+            "host_limits",
+        }
 
     duplicate = await client.post("/service-accounts", json={"name": "account-a"}, headers=ADMIN)
     assert duplicate.status_code == 409
@@ -32,6 +36,54 @@ async def test_create_stores_only_name_and_fingerprint(client: AsyncClient) -> N
     assert token not in duplicate.text
     assert (await client.get("/service-accounts", headers=ADMIN)).status_code == 405
     assert (await client.get("/service-accounts/account-a", headers=ADMIN)).status_code == 405
+
+
+async def test_create_takes_host_limits_of_zero_or_more(client: AsyncClient) -> None:
+    negative = await client.post(
+        "/service-accounts",
+        json={"name": "account-a", "host_limits": {"docker": -1}},
+        headers=ADMIN,
+    )
+    assert negative.status_code == 422
+
+    created = await client.post(
+        "/service-accounts",
+        json={"name": "account-a", "host_limits": {"exe": 3, "docker": 0}},
+        headers=ADMIN,
+    )
+
+    assert created.status_code == 201
+    assert created.json()["host_limits"] == {"exe": 3, "docker": 0}
+    async with async_session_factory() as session:
+        stored = await session.get_one(ServiceAccount, "account-a")
+        assert stored.host_limits == {"exe": 3, "docker": 0}
+
+
+async def test_update_replaces_the_host_limits(client: AsyncClient) -> None:
+    await client.post(
+        "/service-accounts",
+        json={"name": "account-a", "host_limits": {"exe": 3, "docker": 1}},
+        headers=ADMIN,
+    )
+
+    replaced = await client.patch(
+        "/service-accounts/account-a",
+        json={"host_limits": {"docker": 2, "unregistered": 1}},
+        headers=ADMIN,
+    )
+    cleared = await client.patch(
+        "/service-accounts/account-a", json={"host_limits": {}}, headers=ADMIN
+    )
+
+    assert replaced.status_code == 200
+    assert replaced.json() == {
+        "name": "account-a",
+        "host_limits": {"docker": 2, "unregistered": 1},
+    }
+    assert cleared.json() == {"name": "account-a", "host_limits": {}}
+    async with async_session_factory() as session:
+        stored = await session.get_one(ServiceAccount, "account-a")
+        assert stored.host_limits == {}
 
 
 @pytest.mark.parametrize("name", ["", "-a", "Account-A", "has space", "with/slash", "a" * 65])
@@ -95,6 +147,10 @@ async def test_only_admin_can_manage_service_accounts(
     assert response.status_code == expected
     response = await client.post("/service-accounts/account-a/rotate-token", headers=headers)
     assert response.status_code == expected
+    response = await client.patch(
+        "/service-accounts/account-a", json={"host_limits": {}}, headers=headers
+    )
+    assert response.status_code == expected
 
 
 async def test_non_ascii_bearer_is_rejected(client: AsyncClient) -> None:
@@ -148,12 +204,23 @@ async def test_rotation_of_an_unknown_name(client: AsyncClient) -> None:
     assert response.json()["error_code"] == "NOT_FOUND"
 
 
-async def test_admin_account_has_no_token_and_cannot_be_removed(client: AsyncClient) -> None:
+async def test_update_of_an_unknown_name(client: AsyncClient) -> None:
+    response = await client.patch(
+        "/service-accounts/unknown", json={"host_limits": {}}, headers=ADMIN
+    )
+    assert response.status_code == 404
+    assert response.json()["error_code"] == "NOT_FOUND"
+
+
+async def test_admin_account_has_no_token_and_cannot_be_changed_or_removed(
+    client: AsyncClient,
+) -> None:
     response = await client.post("/service-accounts", json={"name": "admin"}, headers=ADMIN)
     assert response.status_code == 409
     for response in (
         await client.delete("/service-accounts/admin", headers=ADMIN),
         await client.post("/service-accounts/admin/rotate-token", headers=ADMIN),
+        await client.patch("/service-accounts/admin", json={"host_limits": {}}, headers=ADMIN),
     ):
         assert response.status_code == 409
         assert response.json()["error_code"] == "SERVICE_ACCOUNT_STATE"

@@ -1,6 +1,7 @@
 from typing import Annotated
 
 from fastapi import APIRouter, Body, Depends, Path, Response, status
+from pydantic import Field
 from sqlalchemy import update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -23,15 +24,17 @@ router = APIRouter(
 
 ServiceAccountName = Annotated[str, Path(pattern=SERVICE_ACCOUNT_NAME_PATTERN)]
 SessionDep = Annotated[AsyncSession, Depends(get_session)]
+HostLimits = dict[str, Annotated[int, Field(ge=0)]]
 
 
 @router.post("", status_code=status.HTTP_201_CREATED)
 async def create_service_account(
     name: Annotated[str, Body(embed=True, pattern=SERVICE_ACCOUNT_NAME_PATTERN)],
+    host_limits: Annotated[HostLimits, Body(default_factory=dict)],
     session: SessionDep,
     response: Response,
-) -> dict[str, str]:
-    account = ServiceAccount(name=name)
+) -> dict[str, str | HostLimits]:
+    account = ServiceAccount(name=name, host_limits=host_limits)
     token = account.issue_token()
     session.add(account)
 
@@ -42,7 +45,22 @@ async def create_service_account(
         raise ServiceAccountExistsError(f"service account {name} already exists") from exc
 
     response.headers["Cache-Control"] = "no-store"
-    return {"name": name, "token": token}
+    return {"name": name, "token": token, "host_limits": host_limits}
+
+
+@router.patch("/{name}")
+async def update_service_account(
+    name: ServiceAccountName,
+    host_limits: Annotated[HostLimits, Body(embed=True)],
+    session: SessionDep,
+) -> dict[str, str | HostLimits]:
+    if account := await session.get(ServiceAccount, name):
+        if account.name == ServiceAccount.ADMIN:
+            raise ServiceAccountStateError("the admin account has no host limits")
+        account.host_limits = host_limits
+        await session.commit()
+        return {"name": name, "host_limits": account.host_limits}
+    raise ResourceNotFoundError("service account not found")
 
 
 @router.post("/{name}/rotate-token")

@@ -10,9 +10,9 @@ here read [Deploy](deploy.md).
 An admin key can create, list, read, and delete every host. A service
 account token can create hosts. It can list, read, renew, and delete only
 the hosts that it created or claimed. Templates and HTTP proxies have no
-owner. Any token can use or delete them. Only an admin key can create or
-remove a service account. Treat each key and token as an operator
-credential.
+owner. Any token can use or delete them. Only an admin key can create,
+change, or remove a service account. Treat each key and token as an
+operator credential.
 
 The asymmetry that *is* part of the model: **callers are trusted, the
 sandboxes they provision are not.** Drukbox hands back SSH coordinates
@@ -193,13 +193,15 @@ sinks access-controlled — they hold the detail the API withholds.
 
 ## Resource exhaustion
 
-Drukbox adds no quota or rate limit of its own: a valid token can
-provision paid VMs without bound, so a leaked token is a cost-DoS as
-well as a control-plane compromise. The controls that exist are
-operational — `expires_at` plus the janitor reap idle hosts,
-`PROVISIONING_GRACE_SECONDS` bounds strands, and
-`POOL_MAX_CREATES_PER_TICK` caps pool over-provision. Put per-caller
-quotas and rate limiting in the layer that issues and fronts tokens.
+By default Drukbox sets no quota: a valid token can provision paid VMs
+without bound, so a leaked token is a cost-DoS as well as a control-plane
+compromise. An operator bounds it with `HOST_LIMITS` for each provider,
+and with the host limits of each account for each provider; see
+[Service accounts](api.md#service-accounts). Drukbox has no rate limit.
+The other controls are operational — `expires_at` plus the janitor reap
+idle hosts, `PROVISIONING_GRACE_SECONDS` bounds strands, and
+`POOL_MAX_CREATES_PER_TICK` caps pool over-provision. Put rate limiting
+in the layer that issues and fronts tokens.
 
 ## Not vulnerabilities by design
 
