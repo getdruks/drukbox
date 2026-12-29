@@ -3,7 +3,7 @@ import base64
 import pathlib
 from collections.abc import Awaitable, Callable
 from enum import StrEnum
-from typing import ClassVar, TypeVar
+from typing import TYPE_CHECKING, ClassVar, TypeVar
 
 from cryptography import x509
 from cryptography.hazmat.primitives.serialization import Encoding
@@ -13,6 +13,9 @@ from host_secrets.catalog import Service
 from host_secrets.placeholder import Placeholder
 from providers import environment
 from providers.exceptions import CapabilityUnsupportedError, ProviderCommandError
+
+if TYPE_CHECKING:
+    from providers.base import VMCreateResult
 
 CapabilityT = TypeVar("CapabilityT")
 # Records the step a template build is in, such as "pushing image".
@@ -34,13 +37,17 @@ def resolve_capability(provider, capability: type[CapabilityT]) -> CapabilityT:
 
 
 class SecretInjectionCapability(abc.ABC):
-    """How a secret reaches one provider's boxes. ``put_secret`` returns the
-    environment the box needs. ``push_secret`` hands a provider that needs the
+    """How a secret reaches one provider's boxes. ``get_environment`` returns
+    what a box needs before its first secret, and ``put_secret`` the environment
+    the box needs for one secret. ``push_secret`` hands a provider that needs the
     value a fresh one. ``delete_secrets`` gets the box alone, so teardown never
     reads the host row."""
 
     # sbx keeps the value in its own store. The proxy needs only the placeholder.
     needs_value: ClassVar[bool]
+
+    def get_environment(self) -> dict[str, str]:
+        return {}
 
     @abc.abstractmethod
     async def put_secret(
@@ -73,9 +80,11 @@ class ProxyInjection(SecretInjectionCapability):
         placeholder: Placeholder,
         value: str,
     ) -> dict[str, str]:
+        return {service.auth_variable: str(placeholder), **self.get_environment()}
+
+    def get_environment(self) -> dict[str, str]:
         settings = get_settings()
         return {
-            service.auth_variable: str(placeholder),
             "HTTPS_PROXY": settings.secrets_proxy_url,
             "https_proxy": settings.secrets_proxy_url,
             "NO_PROXY": NO_PROXY,
@@ -120,6 +129,31 @@ class Egress(StrEnum):
 class PublicEgressCapability:
     """Runs a host with public egress: the provider writes rules in the host's own
     network that refuse every private address, and the host cannot change them."""
+
+
+class ServiceCapability(abc.ABC):
+    """Runs a host that is one command with one HTTP port, and no sshd."""
+
+    @property
+    @abc.abstractmethod
+    def service_ready_timeout_seconds(self) -> float:
+        """How long the service of a new host may take to answer its health path."""
+
+    @abc.abstractmethod
+    async def create_service(
+        self,
+        *,
+        name: str,
+        image: str,
+        env: dict[str, str],
+        command: list[str],
+        port: int,
+    ) -> "VMCreateResult":
+        """Start the command, and return the address that its port is published on."""
+
+    @abc.abstractmethod
+    async def get_service_exit(self, name: str) -> str | None:
+        """The exit code and the end of the log of a service that stopped, else None."""
 
 
 class TemplateCapability(abc.ABC):

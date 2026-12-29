@@ -55,6 +55,10 @@ implement:
 - `delete_vm(name)` — raise `ProviderNotFoundError` for unknown VMs
 - `from_settings()` — classmethod that builds the provider from its settings;
   the registry calls it as the factory
+- `ServiceCapability`, only for a provider that runs a host with a service:
+  `create_service(...)` returns the HTTP address in `http_host` and
+  `http_port` of `VMCreateResult`, `get_service_exit(name)` says how a
+  service stopped, and `service_ready_timeout_seconds` bounds the wait
 - `diagnose() -> str` — one cheap, read-only call that proves auth and
   reachability (whoami / caller-identity class). Return a short detail
   string; raise on failure and let the orchestrator classify it

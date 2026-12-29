@@ -51,14 +51,19 @@ class DockerAPI:
         ssh_host: str,
         dropped_capabilities: tuple[str, ...] = (),
         registry_auth: dict[str, str] | None = None,
+        command: list[str] | None = None,
+        port: int = 22,
     ) -> str:
+        """``port`` is published on a random port of ``ssh_host``. ``command`` runs
+        in place of the command of the image, and the entrypoint of the image stays."""
         config = {
             "Image": image,
+            **({"Cmd": command} if command else {}),
             "Env": [f"{key}={value}" for key, value in env.items()],
             "Labels": labels,
-            "ExposedPorts": {"22/tcp": {}},
+            "ExposedPorts": {f"{port}/tcp": {}},
             "HostConfig": {
-                "PortBindings": {"22/tcp": [{"HostIp": ssh_host, "HostPort": ""}]},
+                "PortBindings": {f"{port}/tcp": [{"HostIp": ssh_host, "HostPort": ""}]},
                 "CapDrop": list(dropped_capabilities),
             },
         }
@@ -99,20 +104,37 @@ class DockerAPI:
                 f"{output.decode(errors='replace').strip()}"
             )
 
-    async def published_ssh_port(self, name: str) -> int:
+    async def published_port(self, name: str, port: int = 22) -> int:
         try:
-            bindings = await self._get_client().containers.container(name).port(22)
+            bindings = await self._get_client().containers.container(name).port(port)
         except aiodocker.DockerError as exc:
             if exc.status == 404:
                 raise exceptions.DockerVMNotFoundError(str(exc)) from exc
             raise exceptions.DockerTransportError(_detail(exc)) from exc
         except aiohttp.ClientError as exc:
             raise exceptions.DockerTransportError(str(exc)) from exc
-        # An absent binding means sshd's port never bound — the container
+        # An absent binding means the port never bound — the container
         # exited before publishing.
         if not bindings or not bindings[0].get("HostPort"):
-            raise exceptions.DockerTransportError(f"container {name!r} published no SSH port")
+            published = "SSH port" if port == 22 else f"port {port}"
+            raise exceptions.DockerTransportError(f"container {name!r} published no {published}")
         return int(bindings[0]["HostPort"])
+
+    async def get_exit(self, name: str) -> str | None:
+        """The exit code and the end of the log of a container that stopped, else None."""
+        try:
+            container = self._get_client().containers.container(name)
+            state = (await container.show())["State"]
+            if state["Running"]:
+                return None
+            log = await container.log(stdout=True, stderr=True, tail=20)
+        except aiodocker.DockerError as exc:
+            if exc.status == 404:
+                raise exceptions.DockerVMNotFoundError(str(exc)) from exc
+            raise exceptions.DockerTransportError(_detail(exc)) from exc
+        except aiohttp.ClientError as exc:
+            raise exceptions.DockerTransportError(str(exc)) from exc
+        return f"exit code {state['ExitCode']}: {''.join(log).strip()[-_MAX_ERROR_DETAIL_CHARS:]}"
 
     async def remove_container(self, name: str) -> None:
         try:
