@@ -10,6 +10,7 @@ from asyncssh.forward import SSHForwarder
 from sqlalchemy import select
 
 from core.database import async_session_factory
+from core.logs import setup_logging
 from gateway.backend import SandboxSftpBackend
 from gateway.settings import GatewaySettings
 from gateway.sftp import GatewaySFTPServer, relay_limits
@@ -278,8 +279,5 @@ async def serve() -> None:
 
 
 if __name__ == "__main__":
-    logging.basicConfig(
-        level=logging.INFO,
-        format="%(asctime)s %(levelname)s %(name)s %(message)s",
-    )
+    setup_logging()
     asyncio.run(serve())

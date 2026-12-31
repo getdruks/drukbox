@@ -618,6 +618,39 @@ SERVICE_URL=http://localhost:8780 SERVICE_TOKEN=... DEFAULT_HOST_PROVIDER=<name>
 
 `<name>` is the provider that the deployment runs.
 
+## Logs and traces
+
+Set `LOG_FORMAT=json` to write one JSON object per log line, with the keys
+`time`, `level`, `logger`, `message`, and `exception`. `LOG_LEVEL` sets the
+level of every process.
+
+Set `TRACES_ENDPOINT` to send the traces of the API to an OTLP collector. A
+request whose caller sends a `traceparent` header continues the trace of the
+caller. A `POST /hosts` that starts a host names it in `drukbox.host_id`,
+`drukbox.host_name`, and `drukbox.provider`, and has a span for each step. A
+request that gets a warm host, or the host of an earlier `Idempotency-Key`, has
+neither.
+
+| Span | Step |
+| --- | --- |
+| `issue_join_credentials` | Create the Tailscale auth key. Only for a tailnet host. |
+| `put_secrets` | Fetch the secrets that the host needs, and check its environment. |
+| `create_vm` | The provider creates the VM. |
+| `wait_for_device` | The host appears in the tailnet. Only for a tailnet host. |
+| `scan_known_hosts` | The host answers over SSH. |
+
+Each HTTP call to a provider has a span too, with its URL and its status. The
+calls to AWS and to Docker have none, so `create_vm` alone shows their errors. A
+call to an issuer of secrets has none, because its error can quote a token. The
+span of a failed step carries the traceback and the text of the error, the same
+text as `last_error` of the host. That text can quote the answer of the
+provider, so use a collector that you trust with it. A span holds no body, and
+no header except `Host` and `User-Agent`.
+
+With `LOG_FORMAT=json` and `TRACES_ENDPOINT` set, a log line of a request
+carries its `trace_id` and `span_id`. The line then opens its trace in the
+collector.
+
 ## Configuration reference
 
 A variable can also come from a file. See [Secret files](#secret-files) for
@@ -638,6 +671,9 @@ Core, optional:
 | `DEFAULT_HOST_PROVIDER` | `exe` | Provider used when callers don't specify one. |
 | `SERVICE_LABEL` | `drukbox` | Label stamped onto provider resources (VM tags, SG tags). |
 | `UVICORN_HOST` | `0.0.0.0` | API bind address. Set `127.0.0.1` to restrict to loopback. |
+| `LOG_FORMAT` | `text` | Format of the log lines of every process, `text` or `json`. |
+| `LOG_LEVEL` | `INFO` | Level of the logs of every process. Set it as an environment variable, not in a file. |
+| `TRACES_ENDPOINT` | — | OTLP endpoint that takes the traces of the API, with its path, such as `https://collector.example.com/v1/traces`. Empty sends no trace. If the collector needs a login, set its headers in `OTEL_EXPORTER_OTLP_HEADERS`. See [Logs and traces](#logs-and-traces). |
 | `PROVISIONING_GRACE_SECONDS` | `600` | Safety TTL on in-flight hosts so the janitor reaps row + VM if the client disconnects mid-provision. Must exceed the worst-case provision duration. |
 | `REGISTRY_HOST` | — | Registry host for private images, such as `ghcr.io` or `docker.io`, with no scheme or path. See [Private image registry](#private-image-registry). |
 | `REGISTRY_USERNAME` | — | Registry user for private image pulls and template pushes. |

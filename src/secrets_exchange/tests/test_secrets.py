@@ -7,6 +7,10 @@ from unittest.mock import AsyncMock, MagicMock
 import httpx
 import pytest
 import respx
+from opentelemetry.instrumentation.httpx import HTTPXClientInstrumentor
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
 from hosts.models import Host
 from hosts.tests.conftest import stub_provider  # noqa: F401
@@ -273,3 +277,18 @@ async def test_a_header_h11_refuses_never_reaches_the_error_chain() -> None:
     assert not caught.value.__cause__
     assert caught.value.__suppress_context__
     assert "sk-live" not in repr(caught.value)
+
+
+async def test_a_header_h11_refuses_never_reaches_a_span() -> None:
+    def refuse(request: httpx.Request) -> httpx.Response:
+        raise httpx.LocalProtocolError("Illegal header value b'Bearer sk-live '")
+
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    async with httpx.AsyncClient(transport=httpx.MockTransport(refuse)) as client:
+        HTTPXClientInstrumentor.instrument_client(client, tracer_provider=provider)
+        with pytest.raises(secrets_module.IssuerError):
+            await secrets_module.Secret.fetch(ISSUER, client)
+
+    assert not exporter.get_finished_spans()

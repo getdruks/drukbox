@@ -1,6 +1,6 @@
 from functools import lru_cache
 from pathlib import Path
-from typing import Annotated, Self
+from typing import Annotated, Literal, Self
 
 from pydantic import BeforeValidator, Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
@@ -33,6 +33,9 @@ class ProviderSettings(BaseSettings):
         extra="ignore",
         hide_input_in_errors=True,
         secrets_dir=get_secrets_dir(),
+        # The HTTP library rejects a token that ends with a newline or a space, and its
+        # error quotes the token.
+        str_strip_whitespace=True,
     )
 
 
@@ -85,6 +88,20 @@ class Settings(BaseSettings):
         default="drukbox",
         validation_alias="SERVICE_LABEL",
         description="Identifier stamped onto provider resources (e.g. VM tags).",
+    )
+
+    log_format: Literal["text", "json"] = Field(
+        default="text",
+        validation_alias="LOG_FORMAT",
+        description="Format of the log lines of every process.",
+    )
+    traces_endpoint: str = Field(
+        default="",
+        validation_alias="TRACES_ENDPOINT",
+        description=(
+            "OTLP endpoint that takes the traces, with its path, for example "
+            "https://collector.example.com/v1/traces. Empty sends no trace."
+        ),
     )
 
     device_discovery_timeout_seconds: float = Field(

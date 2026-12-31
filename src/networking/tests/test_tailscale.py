@@ -6,6 +6,9 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 import respx
+from opentelemetry import trace
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.trace import SpanContext
 
 from networking import tailscale
 
@@ -353,3 +356,19 @@ async def test_wait_for_device_shares_listing_across_concurrent_waiters() -> Non
 
     assert results == ["n1", "n2", "n3", "n4"]
     api.list_devices.assert_awaited_once()
+
+
+async def test_the_shared_poll_runs_outside_the_trace_of_its_first_waiter() -> None:
+    polled_in: list[SpanContext] = []
+
+    async def list_devices() -> list[tailscale.TailscaleDevice]:
+        polled_in.append(trace.get_current_span().get_span_context())
+        return [tailscale.TailscaleDevice(id="n1", hostname="sb-a")]
+
+    network = _fast_tailscale(SimpleNamespace(aclose=AsyncMock(), list_devices=list_devices))
+
+    with TracerProvider().get_tracer("test").start_as_current_span("wait_for_device"):
+        await network.wait_for_device(host_name="sb-a", timeout=1.0)
+    await network.aclose()
+
+    assert not polled_in[0].is_valid

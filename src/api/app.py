@@ -1,6 +1,5 @@
 import asyncio
 import logging
-import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
@@ -10,6 +9,8 @@ from fastapi.responses import JSONResponse
 
 from core.database import async_session_factory, close_database
 from core.exceptions import AppException
+from core.logs import setup_logging
+from core.tracing import setup_tracing, shutdown_tracing
 from diagnostics.api import router as diagnostics_router
 from hosts.api import router as hosts_router
 from http_proxies.api import router as http_proxies_router
@@ -19,12 +20,7 @@ from service_accounts.api import router as service_accounts_router
 from templates.api import router as templates_router
 from templates.service import TemplateService
 
-_log_level = getattr(logging, os.environ.get("LOG_LEVEL", "INFO").upper(), logging.INFO)
-
-logging.basicConfig(
-    level=_log_level,
-    format="%(asctime)s %(levelname)s %(name)s %(message)s",
-)
+setup_logging()
 
 
 class _HealthzAccessFilter(logging.Filter):
@@ -63,9 +59,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         for vm_provider in iter_initialized_vm_providers():
             await vm_provider.aclose()
         await close_database()
+        shutdown_tracing()
 
 
 app = FastAPI(title="Drukbox", lifespan=lifespan)
+setup_tracing(app)
 
 
 @app.exception_handler(RequestValidationError)

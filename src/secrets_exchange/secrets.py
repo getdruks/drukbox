@@ -8,6 +8,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Self
 
 import httpx
+from opentelemetry.instrumentation.utils import suppress_instrumentation
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError
 
 from core.exceptions import AppException
@@ -58,7 +59,9 @@ class Secret(BaseModel):
     @classmethod
     async def fetch(cls, issuer: dict[str, Any], client: httpx.AsyncClient) -> Self:
         try:
-            response = await client.get(issuer["url"], headers=issuer["headers"])
+            # The span of the call would record the error that the first except hides.
+            with suppress_instrumentation():
+                response = await client.get(issuer["url"], headers=issuer["headers"])
             if response.is_client_error:
                 raise IssuerRefusedError(Refusal.model_validate(response.json()).detail)
             response.raise_for_status()

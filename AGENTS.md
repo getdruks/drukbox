@@ -50,7 +50,7 @@ documented in this repo.
 ```text
 src/
   api/               # FastAPI app and global handlers
-  core/              # Settings, database, exception base
+  core/              # Settings, database, exception base, logs, tracing
   diagnostics/       # /doctor dependency checks
   service_accounts/  # Service account API, model, and exceptions
   hosts/             # Host API, models, schemas, service, janitor, pool, auth

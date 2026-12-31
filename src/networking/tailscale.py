@@ -1,11 +1,13 @@
 import asyncio
 import contextlib
+import contextvars
 import logging
 import time
 from dataclasses import dataclass
 from typing import Any, Self
 
 import httpx
+from opentelemetry.instrumentation.utils import suppress_instrumentation
 
 from .tailscale_settings import TailscaleSettings
 
@@ -241,7 +243,8 @@ class _DeviceWaiter:
 
     async def wait_for(self, host_name: str, timeout: float) -> str:
         if not self._task or self._task.done():
-            self._task = asyncio.create_task(self._poll())
+            # The polls serve every waiter, so they belong to the trace of none.
+            self._task = asyncio.create_task(self._poll(), context=contextvars.Context())
         fut: asyncio.Future[str] = asyncio.get_running_loop().create_future()
         # Hostnames are uuid7-derived and unique per provision; concurrent
         # waiters on the same hostname don't happen in practice.
@@ -261,7 +264,9 @@ class _DeviceWaiter:
         # spawns a fresh task next time someone shows up.
         while self._waiters:
             try:
-                devices = await self._api.list_devices()
+                # Outside a trace, each poll would start one of its own.
+                with suppress_instrumentation():
+                    devices = await self._api.list_devices()
             except NetworkAuthError as exc:
                 # Auth failures don't heal on retry; fail every waiter now so a
                 # bad token surfaces as itself rather than a discovery timeout.
