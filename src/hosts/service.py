@@ -7,6 +7,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
+from opentelemetry import trace
 from sqlalchemy import ColumnElement, Select, and_, delete, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -39,6 +40,7 @@ from templates.exceptions import TemplateNotAvailableError, UnknownTemplateError
 from templates.models import Template, TemplateStatus
 
 logger = logging.getLogger(__name__)
+tracer = trace.get_tracer(__name__)
 
 # The bootstrap installs Tailscale right after its shebang, before the join needs it.
 _SANDBOX_BOOTSTRAP_SCRIPT = (
@@ -600,6 +602,14 @@ class HostService:
         return True
 
     async def provision(self, host: Host) -> None:
+        """Each step has a span. The span of a failed step carries the text of its error."""
+        trace.get_current_span().set_attributes(
+            {
+                "drukbox.host_id": str(host.id),
+                "drukbox.host_name": host.name,
+                "drukbox.provider": host.provider,
+            }
+        )
         host.status = HostStatus.CREATING_NETWORK.value
         host.updated_at = utc_now()
         await self.session.commit()
@@ -623,7 +633,8 @@ class HostService:
             # The bootstrap script needs TAILSCALE_AUTHKEY, so only a tailnet
             # host runs it.
             try:
-                join_credentials = await tailscale.issue_join_credentials(host_name=host.name)
+                with tracer.start_as_current_span("issue_join_credentials"):
+                    join_credentials = await tailscale.issue_join_credentials(host_name=host.name)
             except NetworkError as exc:
                 await self.mark_failed(host, exc)
                 return
@@ -636,8 +647,9 @@ class HostService:
             setup_script = _SANDBOX_BOOTSTRAP_SCRIPT
 
         try:
-            environment.update(await self.put_secrets(host, vm))
-            get_persist(environment)
+            with tracer.start_as_current_span("put_secrets"):
+                environment.update(await self.put_secrets(host, vm))
+                get_persist(environment)
         except IssuerRefusedError as exc:
             await self.mark_failed(host, exc)
             raise
@@ -660,17 +672,18 @@ class HostService:
             )
             return
         try:
-            vm_result = await vm.create_vm(
-                name=host.name,
-                image=host.image,
-                env=environment,
-                setup_script=setup_script,
-                instance_type=host.instance_type,
-                disk_gb=host.disk_gb,
-                cpu=host.cpu,
-                memory_gb=host.memory_gb,
-                egress=Egress(host.egress),
-            )
+            with tracer.start_as_current_span("create_vm"):
+                vm_result = await vm.create_vm(
+                    name=host.name,
+                    image=host.image,
+                    env=environment,
+                    setup_script=setup_script,
+                    instance_type=host.instance_type,
+                    disk_gb=host.disk_gb,
+                    cpu=host.cpu,
+                    memory_gb=host.memory_gb,
+                    egress=Egress(host.egress),
+                )
         except provider_exceptions.ProviderUnavailableError as exc:
             # The caller asks again later, and a new host replaces this one.
             await self.mark_failed(host, exc)
@@ -701,10 +714,11 @@ class HostService:
 
         if tailscale:
             try:
-                device_id = await tailscale.wait_for_device(
-                    host_name=host.name,
-                    timeout=self.settings.device_discovery_timeout_seconds,
-                )
+                with tracer.start_as_current_span("wait_for_device"):
+                    device_id = await tailscale.wait_for_device(
+                        host_name=host.name,
+                        timeout=self.settings.device_discovery_timeout_seconds,
+                    )
             except (DeviceDiscoveryTimeoutError, NetworkError) as exc:
                 await self.mark_failed(host, exc)
                 return
@@ -714,7 +728,8 @@ class HostService:
             await self.session.commit()
 
         try:
-            known_hosts_data = await self.scan_known_hosts(host)
+            with tracer.start_as_current_span("scan_known_hosts"):
+                known_hosts_data = await self.scan_known_hosts(host)
         except exceptions.HostKeyScanError as exc:
             await self.mark_failed(host, exc)
             return
@@ -757,7 +772,7 @@ class HostService:
             host.status,
         )
         host.status = HostStatus.ERROR.value
-        # last_error reaches callers; the traceback stays in the log above.
+        # last_error reaches callers; the traceback goes only to the log and the trace.
         host.last_error = f"{type(exc).__name__}: {exc}"
         now = utc_now()
         # An errored host is dead weight (its VM may be half-created). Expire it

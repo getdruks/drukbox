@@ -14,11 +14,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy_encrypted_field import SecretDecryptError
 
 from core.database import async_session_factory, get_session
+from core.logs import setup_logging
 from host_secrets import catalog
 from host_secrets.placeholder import Placeholder
 from hosts.models import Host, HostStatus
 from providers.exceptions import ProviderError
 from secrets_exchange.secrets import IssuerRefusedError, IssuerUnavailableError, Secrets
+
+setup_logging()
 
 logger = logging.getLogger(__name__)
 

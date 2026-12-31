@@ -189,8 +189,9 @@ setup-script mechanism, and that channel is the relevant exposure:
 Provisioning failures are stored on the host as a concrete summary
 (exception type and message), not a raw Python traceback. That summary
 is what `HostOut.last_error` and the `POST /hosts` 502 detail return to
-callers; the full traceback stays in the server log only. Keep log
-sinks access-controlled — they hold the detail the API withholds.
+callers; the full traceback goes only to the server log and, when
+`TRACES_ENDPOINT` is set, to the traces. Keep log and trace sinks
+access-controlled — they hold the detail the API withholds.
 
 ## Resource exhaustion
 

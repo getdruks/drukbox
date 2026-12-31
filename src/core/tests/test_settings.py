@@ -264,3 +264,10 @@ def test_template_repository_rejects_a_tag_or_digest(
 ) -> None:
     with pytest.raises(ValueError, match="TEMPLATE_REPOSITORY"):
         _settings_with(monkeypatch, _registry_env(TEMPLATE_REPOSITORY=repository))
+
+
+def test_a_provider_token_loses_its_stray_whitespace(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("EXE_API_TOKEN", " sk-live\n")
+    monkeypatch.setenv("EXE_DEFAULT_IMAGE", "image")
+
+    assert ExeSettings().api_token == "sk-live"  # pyright: ignore[reportCallIssue]

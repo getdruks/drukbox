@@ -7,6 +7,7 @@ from datetime import timedelta
 from sqlalchemy import func, or_, select
 
 from core.database import async_session_factory
+from core.logs import setup_logging
 from core.settings import Settings, get_settings
 from hosts.models import Host, HostStatus
 from hosts.service import HostService, utc_now
@@ -160,8 +161,5 @@ if __name__ == "__main__":
     # Cron entry point: `python -m hosts.pool`.
     import asyncio
 
-    logging.basicConfig(
-        level=logging.INFO,
-        format="%(asctime)s %(levelname)s %(name)s %(message)s",
-    )
+    setup_logging()
     asyncio.run(maintain_pool())
