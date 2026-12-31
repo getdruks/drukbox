@@ -241,7 +241,8 @@ is the deliberate opt-in to a permanent host. `POST /hosts/{id}/renew`
 is the keepalive: it bumps `expires_at` to the requested instant, or by
 `LEASE_DEFAULT_TTL` from now when the body is empty. Only caller-owned
 hosts renew — unclaimed warm-pool members belong to pool maintenance
-and refuse with `409`.
+and refuse with `409`. A service account whose host limit for the provider
+is `0` gets `503`.
 
 Two maintenance commands run as cron jobs from the same image:
 

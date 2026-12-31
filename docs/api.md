@@ -34,7 +34,9 @@ returns `422`. `PATCH /service-accounts/ci` with
 `{"name": "ci", "host_limits": {"docker": 5}}` with `200`.
 `{"host_limits": {}}` removes the limits. The next create applies the
 change. A lower limit stops only new hosts: the account keeps the hosts it
-has, and can renew them.
+has, and can renew them. A limit of `0` also refuses each renewal on that
+provider with `503` and `CAPACITY`, so a leased host there ends with its
+current lease. A permanent host stays.
 
 `rotate-token`, `PATCH`, and `DELETE` return `404` for an unknown name. The
 `admin` account exists from the migration, has no token and no host limits,

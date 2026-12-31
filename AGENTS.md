@@ -161,7 +161,8 @@ Every host is a renewable lease. `POST /hosts` without `expires_at` stores
 opt-in to a permanent host. `POST /hosts/{id}/renew` bumps `expires_at` — to
 the given future instant, or by `LEASE_DEFAULT_TTL` from now on an empty body.
 Only `active` and `bootstrapping` hosts renew, and unclaimed pool members
-refuse with `409` (pool maintenance owns them). The janitor reaps hosts whose
+refuse with `409` (pool maintenance owns them). A service account whose host
+limit for the provider is `0` gets `503`. The janitor reaps hosts whose
 `expires_at` has passed.
 
 A provider whose VMs stop after a fixed time sets `max_lifetime`.

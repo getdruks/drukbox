@@ -207,6 +207,40 @@ async def test_a_zero_provider_limit_creates_no_host_on_that_provider(
     assert unnamed.status_code == 201
 
 
+async def test_a_zero_provider_limit_refuses_a_renewal_until_the_limit_rises(
+    client: AsyncClient,
+) -> None:
+    account = await issue(client, "account-a")
+    hosts = [await insert_host("account-a"), await insert_host("account-a")]
+    lease = (await client.post(f"/hosts/{hosts[0]}/renew", headers=account)).json()["expires_at"]
+    await client.patch(
+        "/service-accounts/account-a", json={"host_limits": {"exe": 0}}, headers=ADMIN
+    )
+
+    refused = await client.post(f"/hosts/{hosts[0]}/renew", headers=account)
+
+    assert refused.status_code == 503
+    assert refused.json()["error_code"] == "CAPACITY"
+    kept = await client.get(f"/hosts/{hosts[0]}", headers=account)
+    assert kept.json()["expires_at"] == lease
+    # A limit below the number of live hosts still renews each of them.
+    await client.patch(
+        "/service-accounts/account-a", json={"host_limits": {"exe": 1}}, headers=ADMIN
+    )
+    for host in hosts:
+        assert (await client.post(f"/hosts/{host}/renew", headers=account)).status_code == 200
+
+
+async def test_a_zero_limit_of_another_provider_refuses_no_renewal(client: AsyncClient) -> None:
+    account = await issue(client, "account-a")
+    host = await insert_host("account-a")
+    await client.patch(
+        "/service-accounts/account-a", json={"host_limits": {"docker": 0}}, headers=ADMIN
+    )
+
+    assert (await client.post(f"/hosts/{host}/renew", headers=account)).status_code == 200
+
+
 async def test_each_service_account_has_its_own_idempotency_keys(client: AsyncClient) -> None:
     account_a = await issue(client, "account-a")
     account_b = await issue(client, "account-b")

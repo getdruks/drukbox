@@ -513,6 +513,14 @@ class HostService:
         if host.status not in RENEWABLE_STATUSES:
             raise exceptions.HostStateError(f"cannot renew a host in status {host.status}")
 
+        # A limit of 0 ends each leased host with its current lease.
+        account = await self.session.get_one(ServiceAccount, service_account)
+        if account.host_limits.get(host.provider) == 0:
+            raise exceptions.HostCapacityError(
+                f"service account {service_account!r} has a host limit of 0 "
+                f"for provider {host.provider!r}"
+            )
+
         host.expires_at = get_vm_provider(host.provider).lease_end(
             host.created_at, expires_at or self._default_lease_expires_at()
         )
