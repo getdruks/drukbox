@@ -96,7 +96,7 @@ class HostCreate(BaseModel):
     @field_validator("image", "instance_type")
     @classmethod
     def reject_blank(cls, value: str | None, info: ValidationInfo) -> str | None:
-        if value is not None and not value.strip():  # ast-grep-ignore: rule-2
+        if value is not None and not value.strip():  # ast-grep-ignore: truthiness
             raise ValueError(f"{info.field_name} must not be blank")
         return value
 

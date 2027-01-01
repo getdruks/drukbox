@@ -35,7 +35,7 @@ documented in this repo.
 - Before you push, run `druks-house-rules check --base origin/main`. Druks runs
   the same check on every pull request with `.druks/house_rules/config.yml`.
   Install it with
-  `uv tool install git+https://github.com/getdruks/druks-house-rules@v0.0.5`.
+  `uv tool install git+https://github.com/getdruks/druks-house-rules@09848170305f38b8aff018df24d3912969bed303`.
 - `docs/` holds the conceptual and operational docs. Update them when behavior
   they describe changes.
 - For Python code, tests, or tooling changes, follow the style and verification

@@ -1,10 +1,20 @@
-rules: [R14, R28, rule-3, rule-2, rule-1, R21, R23, R5, R25, R39]
+rules:
+  - private-links
+  - pull-request-commits
+  - isinstance-guards
+  - truthiness
+  - bare-return
+  - bulk-imports
+  - function-level-imports
+  - broad-exceptions
+  - module-names
+  - parent-relative-imports
 
 exclude: [uv.lock, api-tests/package-lock.json, alembic/versions/**]
 
-R21:
+bulk-imports:
   modules: [fastapi, sqlalchemy, pydantic]
 
 exceptions:
-  rule-3: [src/providers/*/api.py, src/core/settings.py]
-  R5: [src/diagnostics/*.py]
+  isinstance-guards: [src/providers/*/api.py, src/core/settings.py]
+  broad-exceptions: [src/diagnostics/*.py]

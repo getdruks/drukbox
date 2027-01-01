@@ -15,7 +15,7 @@ def register_vm_provider(provider_cls: type[VMProvider]) -> None:
 
 
 def get_vm_provider(name: str | None = None) -> VMProvider:
-    # ast-grep-ignore: rule-2
+    # ast-grep-ignore: truthiness
     resolved = name if name is not None else get_settings().default_host_provider
 
     if resolved in _instances:
