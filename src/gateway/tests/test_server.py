@@ -254,7 +254,7 @@ async def test_gateway_passes_the_callers_terminal_to_the_session(gateway_settin
 
     assert result.exit_status == 7
     session = fake_provider.opened[0]
-    # ast-grep-ignore: rule-2
+    # ast-grep-ignore: truthiness
     assert session.command is None
     assert session.terminal == TerminalSize(columns=121, rows=43)
 

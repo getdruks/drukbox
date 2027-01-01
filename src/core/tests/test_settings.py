@@ -22,7 +22,7 @@ def _base_env() -> dict[str, str]:
 
 def _settings_with(monkeypatch: pytest.MonkeyPatch, env: dict[str, str | None]) -> Settings:
     for key, value in env.items():
-        # ast-grep-ignore: rule-2
+        # ast-grep-ignore: truthiness
         if value is None:
             monkeypatch.delenv(key, raising=False)
         else:

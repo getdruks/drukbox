@@ -25,7 +25,7 @@ def _session_script(name: str, command: str | None, user: str) -> str:
     # and, through PAM, applies /etc/environment.
     home = f"/home/{name}"
     # An empty command is a command that does nothing, not a login shell.
-    # ast-grep-ignore: rule-2
+    # ast-grep-ignore: truthiness
     payload = command if command is not None else "exec bash -l"
     owner = shlex.quote(user)
     prepare = f"mkdir -p {home} && cd {home} && export HOME={home}"
@@ -161,7 +161,7 @@ class SbxExecProcess(SandboxProcess):
         return await self._process.wait()
 
     async def aclose(self) -> None:
-        # ast-grep-ignore: rule-2
+        # ast-grep-ignore: truthiness
         if self._process.returncode is None:
             with contextlib.suppress(ProcessLookupError):
                 self._process.terminate()

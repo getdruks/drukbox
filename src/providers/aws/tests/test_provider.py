@@ -47,16 +47,16 @@ async def test_create_vm_on_the_tailnet_skips_keypair_sg_and_public_ip():
     api.ensure_managed_security_group.assert_not_called()
     api.wait_for_running_with_ip.assert_not_called()
     kwargs = api.run_instance.await_args.kwargs
-    # ast-grep-ignore: rule-2
+    # ast-grep-ignore: truthiness
     assert kwargs["key_name"] is None
     assert kwargs["associate_public_ip"] is False
-    # ast-grep-ignore: rule-2
+    # ast-grep-ignore: truthiness
     assert kwargs["security_group_id"] is None
     assert kwargs["tags"]["managed-by"] == "drukbox"
     assert kwargs["client_token"] == "sb-test"
     assert kwargs["instance_type"] == "t3.medium"
     assert kwargs["root_gb"] == 100
-    # ast-grep-ignore: rule-2
+    # ast-grep-ignore: truthiness
     assert result.private_key is None
     assert result.ssh_host == ""
 

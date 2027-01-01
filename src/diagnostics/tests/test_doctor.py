@@ -60,7 +60,7 @@ async def test_doctor_reports_ok_when_all_probes_pass(client) -> None:
         "exchange",
         "tailscale",
     ]
-    # ast-grep-ignore: rule-2
+    # ast-grep-ignore: truthiness
     assert all(check["hint"] is None for check in body["checks"])
     db = next(check for check in body["checks"] if check["name"] == "db")
     assert db["detail"] == "select 1 -> 1"

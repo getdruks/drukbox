@@ -12,11 +12,11 @@ async def test_run_check_returns_ok_with_detail_and_latency() -> None:
     check = await run_check("provider", _probe, hint="check_aws_credentials_and_region")
     assert check.status == "ok"
     assert check.detail == "all good"
-    # ast-grep-ignore: rule-2
+    # ast-grep-ignore: truthiness
     assert check.latency_ms is not None
     assert check.latency_ms >= 0
     # Hint is only attached on failure; a passing probe carries none.
-    # ast-grep-ignore: rule-2
+    # ast-grep-ignore: truthiness
     assert check.hint is None
 
 
